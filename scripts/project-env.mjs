@@ -12,9 +12,12 @@ const BRANCH_ENV_MAP = new Map([
 
 const DEFAULT_LOCAL_ENV = 'development'
 
+
 export const ENV_FILES = {
   development: '.env.development',
   production: '.env.production',
+  local: '.env.local',
+  test: '.env.test',
 }
 
 export function getCurrentGitBranch() {

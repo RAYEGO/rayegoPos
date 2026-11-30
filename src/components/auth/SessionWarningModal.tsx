@@ -85,10 +85,18 @@ const handleContinue = useCallback(async () => {
     console.log('[SESSION WARNING] handleLogoutNow MARK EXPIRED RETURNED')
   }
   return open ? (
-    <Dialog open={open} onOpenChange={() => {}}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        // Cerrar con la X expresa que el usuario sigue trabajando, igual que
+        // el botón principal. No debe dejar el diálogo invisible mientras el
+        // contador continúa corriendo.
+        if (!nextOpen) void handleContinue()
+      }}
+    >
       <DialogContent
         data-session-warning="true"
-        className="sm:max-w-md [&>button[type='button'][aria-label='Cerrar']]:hidden"
+        className="sm:max-w-md"
         onInteractOutside={(e) => {
           e.preventDefault()
         }}

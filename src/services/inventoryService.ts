@@ -4,10 +4,13 @@ import type {
   CreateInventoryLotPayload,
   InventoryDashboardResponse,
   InventoryLotStatus,
+  InventoryMovementsFilters,
+  InventoryMovementsResponse,
   TransferInventoryLotPayload,
 } from '@/types/inventory'
 
 type InventoryDashboardFilters = {
+  branchId?: string
   search?: string
   status?: InventoryLotStatus
   productId?: string
@@ -27,12 +30,18 @@ function buildQuery(filters: InventoryDashboardFilters) {
   if (filters.productId) {
     searchParams.set('productId', filters.productId)
   }
+  if (filters.branchId) searchParams.set('branchId', filters.branchId)
 
   const query = searchParams.toString()
   return query ? `?${query}` : ''
 }
 
 export const inventoryService = {
+  getMovements(accessToken: string, filters: InventoryMovementsFilters) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(filters)) if (value !== undefined && value !== '') query.set(key, String(value))
+    return apiRequest<InventoryMovementsResponse>(`/api/inventory/movements?${query}`, { accessToken })
+  },
   getDashboard(accessToken: string, filters: InventoryDashboardFilters = {}) {
     return apiRequest<InventoryDashboardResponse>(
       `/api/inventory/dashboard${buildQuery(filters)}`,

@@ -1,4 +1,7 @@
 import { apiRequest } from '@/services/apiClient'
+import type { MasterWorkbookSnapshot, MasterWorkbookRow, MasterWorkbookPreview } from '@shared/productMasterWorkbook'
+import type { CentralCatalogProduct } from '@/types/admin-pos'
+import type { CentralCatalogImportProduct } from '@shared/centralProductWorkbook'
 import type {
   CreateProductPayload,
   MasterCategoriesResponse,
@@ -85,6 +88,24 @@ function buildQuery(filters: ListProductsFilters) {
 }
 
 export const productsService = {
+  exportCentralCatalog(accessToken: string) {
+    return apiRequest<{ products: CentralCatalogImportProduct[] }>('/api/products/export-central-catalog', { accessToken })
+  },
+  getCentralCatalog(accessToken: string) {
+    return apiRequest<CentralCatalogProduct[]>('/api/products/central-catalog', { accessToken })
+  },
+  importCentralCatalogProduct(accessToken: string, id: string) {
+    return apiRequest<{ item: { id: string; nombre: string; sku: string; codigoInterno: string; estado: string }; requiereConfigurarPrecio: boolean }>(`/api/products/central-catalog/${id}/import`, { method: 'POST', accessToken })
+  },
+  getMasterWorkbook(accessToken: string) {
+    return apiRequest<{ catalogs: MasterWorkbookSnapshot }>('/api/products/masters/workbook', { accessToken })
+  },
+  previewMasterWorkbook(accessToken: string, rows: MasterWorkbookRow[]) {
+    return apiRequest<MasterWorkbookPreview>('/api/products/masters/workbook/preview', { accessToken, method: 'POST', body: { rows } })
+  },
+  importMasterWorkbook(accessToken: string, rows: MasterWorkbookRow[]) {
+    return apiRequest<MasterWorkbookPreview & { applied: boolean }>('/api/products/masters/workbook/import', { accessToken, method: 'POST', body: { rows } })
+  },
   list(accessToken: string, filters: ListProductsFilters = {}) {
     return apiRequest<ProductCatalogResponse>(
       `/api/products${buildQuery(filters)}`,

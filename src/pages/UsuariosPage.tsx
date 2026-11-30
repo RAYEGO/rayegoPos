@@ -100,6 +100,8 @@ import {
   usersService,
   type UsersModuleUserRecord,
 } from '@/services/usersService'
+import { adminPosService } from '@/services/adminPosService'
+import type { EmpresaListItem } from '@/types/admin-pos'
 import {
   rolesService,
   type RolePermissionsDetail as RolePermissionsDetailData,
@@ -108,9 +110,10 @@ import type { AuthPermission, AuthRole, UserStatus } from '@/types/auth'
 import type { Branch } from '@/types/settings'
 import { toast } from 'sonner'
 
-function getUserStatusVariant(status: 'ACTIVO' | 'BLOQUEADO' | 'INVITADO') {
+function getUserStatusVariant(status: 'ACTIVO' | 'INACTIVO' | 'ARCHIVADO' | 'INVITADO') {
   if (status === 'ACTIVO') return 'success'
   if (status === 'INVITADO') return 'info'
+  if (status === 'ARCHIVADO') return 'outline'
   return 'warning'
 }
 
@@ -118,6 +121,7 @@ type UsersFilters = {
   search: string
   role: 'TODOS' | AuthRole
   status: 'TODOS' | UserStatus
+  empresaId: 'TODAS' | string
   branchId: 'TODAS' | string
 }
 
@@ -182,7 +186,7 @@ function formatBranchSummary(branchNames: string[]) {
 }
 
 export function UsuariosPage() {
-  const { can, hasRole } = useAuthorization()
+  const { can, hasRole, hasAnyRole } = useAuthorization()
   const { session } = useAuth()
   const accessToken = session?.accessToken ?? ''
   const { businessType } = useBusinessFeatures()
@@ -191,11 +195,15 @@ export function UsuariosPage() {
     search: '',
     role: 'TODOS',
     status: 'TODOS',
+    empresaId: 'TODAS',
     branchId: 'TODAS',
   })
   const [isUserDialogOpen, setIsUserDialogOpen] = useState(false)
   const [editingUser, setEditingUser] = useState<UsersModuleUserRecord | null>(null)
   const [branches, setBranches] = useState<Branch[]>([])
+  const [platformCompanies, setPlatformCompanies] = useState<EmpresaListItem[]>([])
+  const [companyBranches, setCompanyBranches] = useState<Branch[]>([])
+  const [loadingCompanyBranches, setLoadingCompanyBranches] = useState(false)
   const [users, setUsers] = useState<UsersModuleUserRecord[]>([])
   const [_loadingBranches, setLoadingBranches] = useState(false)
   const [_loadingUsers, setLoadingUsers] = useState(false)
@@ -219,11 +227,23 @@ export function UsuariosPage() {
     }
   }, [accessToken])
 
+  const loadPlatformCompanies = useCallback(async () => {
+    if (!accessToken || !canSeePlatformUsers) return
+    try {
+      const rows = await adminPosService.listEmpresas(accessToken)
+      setPlatformCompanies(Array.isArray(rows) ? rows : [])
+    } catch (error) {
+      toast.error('No se pudieron cargar las empresas.', {
+        description: error instanceof Error ? error.message : 'Inténtalo de nuevo.',
+      })
+    }
+  }, [accessToken, canSeePlatformUsers])
+
   const loadUsers = useCallback(async () => {
     if (!accessToken) return
     try {
       setLoadingUsers(true)
-      const list = await usersService.list(accessToken)
+      const list = await usersService.list(accessToken, { archived: filters.status === 'ARCHIVADO' })
       setUsers(Array.isArray(list) ? list : [])
     } catch (error) {
       toast.error('No se pudieron cargar los usuarios.', {
@@ -232,19 +252,63 @@ export function UsuariosPage() {
     } finally {
       setLoadingUsers(false)
     }
-  }, [accessToken])
+  }, [accessToken, filters.status])
 
   useEffect(() => {
     void loadBranches()
   }, [loadBranches])
 
   useEffect(() => {
+    void loadPlatformCompanies()
+  }, [loadPlatformCompanies])
+
+  useEffect(() => {
+    if (!canSeePlatformUsers || filters.empresaId === 'TODAS' || !accessToken) {
+      setCompanyBranches([])
+      setLoadingCompanyBranches(false)
+      return
+    }
+    let current = true
+    setCompanyBranches([])
+    setLoadingCompanyBranches(true)
+    adminPosService.listEmpresaSucursales(accessToken, filters.empresaId)
+      .then((rows) => {
+        if (!current) return
+        setCompanyBranches(rows.filter((branch) => branch.activo).map((branch) => ({
+          id: branch.id,
+          nombre: branch.nombre,
+          codigo: branch.codigo,
+          direccion: null,
+          ubigeo: null,
+          departamento: null,
+          provincia: null,
+          distrito: null,
+          codigoLocalSunat: '0000',
+          telefono: null,
+          email: null,
+          activo: branch.activo,
+        })))
+      })
+      .catch((error) => {
+        if (!current) return
+        setCompanyBranches([])
+        toast.error('No se pudieron cargar las sucursales de la empresa.', {
+          description: error instanceof Error ? error.message : 'Inténtalo de nuevo.',
+        })
+      })
+      .finally(() => {
+        if (current) setLoadingCompanyBranches(false)
+      })
+    return () => { current = false }
+  }, [accessToken, canSeePlatformUsers, filters.empresaId])
+
+  useEffect(() => {
     void loadUsers()
   }, [loadUsers])
 
   const branchNameMap = useMemo(() => {
-    return Object.fromEntries(branches.map((branch) => [branch.id, branch.nombre]))
-  }, [branches])
+    return Object.fromEntries([...branches, ...companyBranches].map((branch) => [branch.id, branch.nombre]))
+  }, [branches, companyBranches])
 
   const assignableBranches = useMemo(
     () => branches.filter((branch) => branch.activo),
@@ -303,18 +367,20 @@ export function UsuariosPage() {
 
       const matchesRole = filters.role === 'TODOS' || user.primaryRole === filters.role
       const matchesStatus = filters.status === 'TODOS' || user.status === filters.status
+      const matchesCompany =
+        !canSeePlatformUsers || filters.empresaId === 'TODAS' || user.empresaId === filters.empresaId
       const matchesBranch =
         filters.branchId === 'TODAS' || (user.branchIds ?? []).includes(filters.branchId)
 
-      return matchesSearch && matchesRole && matchesStatus && matchesBranch
+      return matchesSearch && matchesRole && matchesStatus && matchesCompany && matchesBranch
     })
-  }, [users, filters])
+  }, [users, filters, canSeePlatformUsers])
 
   const usersMetrics = useMemo(() => {
     return {
       total: users.length,
       active: users.filter((user) => user.status === 'ACTIVO').length,
-      blocked: users.filter((user) => user.status === 'BLOQUEADO').length,
+      inactive: users.filter((user) => user.status === 'INACTIVO').length,
     }
   }, [users])
 
@@ -417,6 +483,10 @@ export function UsuariosPage() {
       const result = await usersService.remove(accessToken, removeTarget.id)
       if (result.kind === 'DELETED') {
         toast.success(result.message)
+      } else if (result.kind === 'ARCHIVED') {
+        toast.success('Usuario archivado', {
+          description: 'Se desactivó el acceso y la cuenta quedó en el filtro Archivado; sus operaciones se conservan.',
+        })
       } else {
         toast.success(result.message, {
           description: 'El usuario ha sido desactivado por tener registros históricos.',
@@ -438,7 +508,7 @@ export function UsuariosPage() {
   }
 
   return (
-    <Tabs defaultValue="usuarios" className="space-y-4 p-4">
+    <Tabs defaultValue="usuarios" className="mx-auto w-full max-w-[1600px] space-y-5 px-3 py-4 sm:px-5 lg:px-6">
       <AuthorizationGate
         permission="usuarios.read"
         fallback={
@@ -449,21 +519,13 @@ export function UsuariosPage() {
           </Card>
         }
       >
-        <TabsList className="grid w-full grid-cols-1 sm:inline-flex sm:w-auto sm:grid-cols-none">
-          <TabsTrigger value="usuarios" className="inline-flex items-center gap-2">
+        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 rounded-xl bg-muted/60 p-1 sm:w-auto">
+          <TabsTrigger value="usuarios" className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
             <Users2 className="h-4 w-4" />
             Usuarios
           </TabsTrigger>
-          <AuthorizationGate
-            permission="usuarios.manage"
-            fallback={
-              <TabsTrigger value="roles" disabled className="inline-flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4" />
-                Roles y permisos
-              </TabsTrigger>
-            }
-          >
-            <TabsTrigger value="roles" className="inline-flex items-center gap-2">
+          <AuthorizationGate permission="usuarios.manage">
+            <TabsTrigger value="roles" className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
               <ShieldCheck className="h-4 w-4" />
               Roles y permisos
             </TabsTrigger>
@@ -471,13 +533,13 @@ export function UsuariosPage() {
           <AuthorizationGate
             permission="auditoria.read"
             fallback={
-              <TabsTrigger value="actividad" disabled className="inline-flex items-center gap-2">
+              <TabsTrigger value="actividad" disabled className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
                 <Activity className="h-4 w-4" />
                 Actividad
               </TabsTrigger>
             }
           >
-            <TabsTrigger value="actividad" className="inline-flex items-center gap-2">
+            <TabsTrigger value="actividad" className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
               <Activity className="h-4 w-4" />
               Actividad
             </TabsTrigger>
@@ -487,9 +549,9 @@ export function UsuariosPage() {
         <TabsContent value="usuarios">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
-            <h1 className="text-xl font-bold text-foreground">Usuarios</h1>
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Usuarios</h1>
             <p className="text-small text-muted-foreground">
-              Administra personas, roles principales y sucursales autorizadas.
+              Administra accesos, roles principales y sucursales autorizadas.
             </p>
           </div>
 
@@ -509,33 +571,26 @@ export function UsuariosPage() {
           </AuthorizationGate>
         </div>
 
-        <div className="flex flex-wrap gap-3">
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <Users2 className="h-4 w-4 text-muted-foreground" />
-            <div className="flex flex-col">
-              <span className="text-lg font-bold text-foreground">{usersMetrics.total}</span>
-              <span className="text-xs text-muted-foreground">Usuarios</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <div className="flex flex-col">
-              <span className="text-lg font-bold text-foreground">{usersMetrics.active}</span>
-              <span className="text-xs text-muted-foreground">Activos</span>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <div className="flex flex-col">
-              <span className="text-lg font-bold text-foreground">{usersMetrics.blocked}</span>
-              <span className="text-xs text-muted-foreground">Bloqueados</span>
-            </div>
-          </div>
-        </div>
+        {filters.status !== 'ARCHIVADO' && <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
+          <Card className="flex items-center gap-3 border-border/70 bg-card p-4 shadow-sm">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1A4B6E]/10 text-[#1A4B6E]"><Users2 className="h-5 w-5" /></div>
+            <div><p className="text-xl font-bold leading-none">{usersMetrics.total}</p><p className="mt-1 text-xs text-muted-foreground">Usuarios registrados</p></div>
+          </Card>
+          <Card className="flex items-center gap-3 border-emerald-200/70 bg-emerald-50/50 p-4 shadow-sm dark:border-emerald-900/60 dark:bg-emerald-950/20">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"><CheckCircle2 className="h-5 w-5" /></div>
+            <div><p className="text-xl font-bold leading-none">{usersMetrics.active}</p><p className="mt-1 text-xs text-muted-foreground">Activos</p></div>
+          </Card>
+          <Card className="col-span-2 flex items-center gap-3 border-amber-200/70 bg-amber-50/50 p-4 shadow-sm dark:border-amber-900/60 dark:bg-amber-950/20 xl:col-span-1">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300"><TriangleAlert className="h-5 w-5" /></div>
+            <div><p className="text-xl font-bold leading-none">{usersMetrics.inactive}</p><p className="mt-1 text-xs text-muted-foreground">Inactivos</p></div>
+          </Card>
+        </div>}
 
-        <Card>
+        <Card className="overflow-hidden border-border/70 shadow-sm">
           <CardHeader className="gap-3">
             <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
               <div>
-                <CardTitle>Directorio de usuarios</CardTitle>
+                <CardTitle>{filters.status === 'ARCHIVADO' ? 'Usuarios archivados' : 'Directorio de usuarios'}</CardTitle>
                 <CardDescription>
                   La sucursal activa se define en el login. Este módulo solo administra usuarios.
                 </CardDescription>
@@ -545,7 +600,9 @@ export function UsuariosPage() {
               ) : null}
             </div>
 
-            <div className="grid gap-3 lg:grid-cols-[1.4fr_0.6fr_0.6fr_0.6fr]">
+            <div className={cn('grid gap-3', canSeePlatformUsers
+              ? 'lg:grid-cols-[1.4fr_0.9fr_0.7fr_0.7fr_0.7fr]'
+              : 'lg:grid-cols-[1.4fr_0.6fr_0.6fr_0.6fr]')}>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
@@ -557,6 +614,29 @@ export function UsuariosPage() {
                   className="pl-9"
                 />
               </div>
+
+              {canSeePlatformUsers ? (
+                <Select
+                  value={filters.empresaId}
+                  onValueChange={(value) => setFilters((current) => ({
+                    ...current,
+                    empresaId: value,
+                    branchId: 'TODAS',
+                  }))}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Empresa" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="TODAS">Todas las empresas</SelectItem>
+                    {platformCompanies.map((company) => (
+                      <SelectItem key={company.id} value={company.id}>
+                        {company.nombreComercial || company.razonSocial}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : null}
 
               <Select
                 value={filters.role}
@@ -593,22 +673,30 @@ export function UsuariosPage() {
                   <SelectItem value="TODOS">Todos los estados</SelectItem>
                   <SelectItem value="ACTIVO">Activo</SelectItem>
                   <SelectItem value="INVITADO">Invitado</SelectItem>
-                  <SelectItem value="BLOQUEADO">Bloqueado</SelectItem>
+                  <SelectItem value="INACTIVO">Inactivo</SelectItem>
+                  <SelectItem value="ARCHIVADO">Archivado</SelectItem>
                 </SelectContent>
               </Select>
 
               <Select
+                disabled={canSeePlatformUsers && (filters.empresaId === 'TODAS' || loadingCompanyBranches)}
                 value={filters.branchId}
                 onValueChange={(value) =>
                   setFilters((current) => ({ ...current, branchId: value }))
                 }
               >
                 <SelectTrigger>
-                  <SelectValue placeholder="Sucursal" />
+                  <SelectValue placeholder={canSeePlatformUsers && filters.empresaId === 'TODAS'
+                    ? 'Selecciona una empresa'
+                    : loadingCompanyBranches ? 'Cargando sucursales…' : 'Sucursal'} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="TODAS">Todas las sucursales</SelectItem>
-                  {branches.map((branch) => (
+                  <SelectItem value="TODAS">
+                    {canSeePlatformUsers && filters.empresaId === 'TODAS'
+                      ? 'Selecciona una empresa primero'
+                      : 'Todas las sucursales'}
+                  </SelectItem>
+                  {(canSeePlatformUsers ? companyBranches : branches).map((branch) => (
                     <SelectItem key={branch.id} value={branch.id}>
                       {branch.nombre}
                     </SelectItem>
@@ -621,7 +709,7 @@ export function UsuariosPage() {
             <div className="space-y-3 sm:hidden">
               {filteredUsers.length === 0 ? (
                 <div className="rounded-2xl border border-dashed p-10 text-center text-muted-foreground">
-                  No hay usuarios con los filtros actuales.
+                  {filters.status === 'ARCHIVADO' ? 'No hay usuarios archivados.' : 'No hay usuarios con los filtros actuales.'}
                 </div>
               ) : (
                 filteredUsers.map((user) => {
@@ -704,6 +792,12 @@ export function UsuariosPage() {
                           </span>
                           <span className="text-small text-foreground">{user.lastAccessAt}</span>
                         </div>
+                        {user.status === 'INACTIVO' && user.daysWithoutAccess >= 30 && (
+                          <Badge variant="warning" className="w-fit">
+                            <TriangleAlert className="mr-1 h-3 w-3" />
+                            Revisar · {user.daysWithoutAccess} días sin acceso
+                          </Badge>
+                        )}
                       </div>
                     </div>
                   )
@@ -728,7 +822,7 @@ export function UsuariosPage() {
                   {filteredUsers.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={7} className="py-10 text-center text-muted-foreground">
-                        No hay usuarios con los filtros actuales.
+                      {filters.status === 'ARCHIVADO' ? 'No hay usuarios archivados.' : 'No hay usuarios con los filtros actuales.'}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -767,7 +861,19 @@ export function UsuariosPage() {
                           <TableCell>
                             <Badge variant={getUserStatusVariant(user.status)}>{user.status}</Badge>
                           </TableCell>
-                          <TableCell className="text-muted-foreground">{user.lastAccessAt}</TableCell>
+                          <TableCell>
+                            <div className="space-y-1">
+                              <p className="text-muted-foreground">{user.lastAccessAt}</p>
+                              {user.status === 'INACTIVO' && user.daysWithoutAccess >= 30 && (
+                                <Badge variant="warning" className="text-[10px]">
+                                  <TriangleAlert className="mr-1 h-3 w-3" /> Revisar · {user.daysWithoutAccess} d
+                                </Badge>
+                              )}
+                              {user.status === 'ARCHIVADO' && user.archivedAt && (
+                                <p className="text-[11px] text-muted-foreground">Archivado {new Date(user.archivedAt).toLocaleDateString('es-PE')}</p>
+                              )}
+                            </div>
+                          </TableCell>
                           <TableCell className="text-right">
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
@@ -786,6 +892,7 @@ export function UsuariosPage() {
                                   }
                                 >
                                   <DropdownMenuItem
+                                    disabled={user.status === 'ARCHIVADO'}
                                     onSelect={() =>
                                       queueMicrotask(() => setTimeout(() => openEditUserDialog(user), 0))
                                     }
@@ -799,13 +906,14 @@ export function UsuariosPage() {
                                   fallback={
                                     <DropdownMenuItem disabled>
                                       <Trash2 className="h-4 w-4" />
-                                      Eliminar usuario
+                                      Retirar usuario
                                     </DropdownMenuItem>
                                   }
                                 >
                                   <DropdownMenuItem
                                     disabled={
-                                      user.primaryRole === 'ADMIN_POS' && !hasRole('ADMIN_POS')
+                                      user.status === 'ARCHIVADO' ||
+                                      (user.primaryRole === 'ADMIN_POS' && !hasRole('ADMIN_POS'))
                                     }
                                     onSelect={() => {
                                       queueMicrotask(() => {
@@ -817,7 +925,7 @@ export function UsuariosPage() {
                                     }}
                                   >
                                     <Trash2 className="h-4 w-4" />
-                                    Eliminar usuario
+                                      Retirar usuario
                                   </DropdownMenuItem>
                                 </AuthorizationGate>
                               </DropdownMenuContent>
@@ -1152,14 +1260,14 @@ export function UsuariosPage() {
         >
           <DialogContent>
             <DialogHeader>
-              <DialogTitle>¿Eliminar usuario?</DialogTitle>
+              <DialogTitle>Retirar usuario</DialogTitle>
               <DialogDescription>
                 {removeTarget ? (
                   <>
                     Esta acción afectará a <strong className="text-foreground">@{removeTarget.username}</strong> ({getUserFullName(removeTarget)}).
                     <br />
                     <br />
-                    Si el usuario tiene ventas, movimientos de caja, auditoría u otras operaciones históricas, será <strong className="text-foreground">desactivado</strong> en lugar de eliminado para preservar la integridad de los datos.
+                    Si tiene historial, se archivará, se bloqueará su acceso y dejará de aparecer en el directorio normal. Sus ventas y movimientos seguirán disponibles en los reportes y en el filtro Archivado.
                     <br />
                     <br />
                     Esta acción no se puede deshacer.
@@ -1187,7 +1295,7 @@ export function UsuariosPage() {
                 disabled={isRemoving || !can('usuarios.manage')}
                 onClick={() => void onConfirmRemoveUser()}
               >
-                {isRemoving ? 'Procesando…' : 'Eliminar'}
+                {isRemoving ? 'Procesando…' : 'Retirar usuario'}
               </Button>
             </DialogFooter>
           </DialogContent>
@@ -1197,7 +1305,7 @@ export function UsuariosPage() {
         <TabsContent value="roles">
           <RolesMatrixSection
             visibleRoleDefinitions={visibleRoleDefinitions}
-            canManage={can('usuarios.manage')}
+            canManage={false}
             canSeePlatformUsers={canSeePlatformUsers}
           />
         </TabsContent>
@@ -1207,6 +1315,8 @@ export function UsuariosPage() {
             accessToken={accessToken}
             users={users}
             branches={branches}
+            isSupervisor={hasAnyRole(['SUPERVISOR', 'SUPERVISOR_BOTICA', 'SUPERVISOR_ST'])}
+            activeBranchId={session?.user.branchId ?? ''}
             canReadAudit={can('auditoria.read')}
           />
         </TabsContent>
@@ -1237,6 +1347,7 @@ function RolesMatrixSection({
   const [serverDetail, setServerDetail] = useState<RolePermissionsDetailData | null>(null)
   const [pendingPermissions, setPendingPermissions] = useState<Set<AuthPermission> | null>(null)
   const [hasSyncedCatalog, setHasSyncedCatalog] = useState(false)
+  const [detailLoadWarning, setDetailLoadWarning] = useState<string | null>(null)
 
   useEffect(() => {
     if (!visibleRoleDefinitions.some((r) => r.key === selectedRole)) {
@@ -1268,8 +1379,10 @@ function RolesMatrixSection({
         setServerDetail(data)
         setPendingPermissions(new Set(data.permisos as AuthPermission[]))
         setHasSyncedCatalog(true)
+        setDetailLoadWarning(null)
       } catch (error) {
         console.warn('[Roles] Error cargando permisos desde BD, usando local.', error)
+        setDetailLoadWarning('No se pudo consultar la configuración guardada. Se muestra la definición base del sistema y podría diferir de los permisos activos.')
         const fallbackPermisos =
           roleDefinitions.find((r) => r.key === roleCodigo)?.permissions ?? fallback.permissions
         const fallbackData: RolePermissionsDetailData = {
@@ -1620,6 +1733,22 @@ function RolesMatrixSection({
   return (
     <TooltipProvider delayDuration={200}>
       <div className="space-y-4">
+        <Alert className="border-primary/20 bg-primary/[0.04]">
+          <Eye className="h-4 w-4 text-primary" />
+          <AlertTitle>Vista informativa</AlertTitle>
+          <AlertDescription>
+            Consulta los permisos actuales por rol. Esta pantalla no permite modificarlos.
+          </AlertDescription>
+        </Alert>
+
+        {detailLoadWarning && (
+          <Alert variant="warning">
+            <TriangleAlert className="h-4 w-4 text-warning" />
+            <AlertTitle>No se pudo leer la configuración guardada</AlertTitle>
+            <AlertDescription>{detailLoadWarning}</AlertDescription>
+          </Alert>
+        )}
+
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h1 className="text-xl font-bold text-foreground">Roles y permisos</h1>
@@ -1703,7 +1832,7 @@ function RolesMatrixSection({
             <span>Cargando permisos…</span>
           </div>
         )}
-        {hasSyncedCatalog &&
+        {canSeePlatformUsers && hasSyncedCatalog &&
           (permisoKeysMissingInBackend.length > 0 || permisoKeysMissingInFrontend.length > 0) && (
           <Alert variant="warning">
             <div className="flex items-start gap-3">
@@ -2008,11 +2137,15 @@ function ActivityAuditSection({
   accessToken,
   users,
   branches,
+  isSupervisor,
+  activeBranchId,
   canReadAudit,
 }: {
   accessToken: string
   users: UsersModuleUserRecord[]
   branches: Branch[]
+  isSupervisor: boolean
+  activeBranchId: string
   canReadAudit: boolean
 }) {
   type AuditFilters = {
@@ -2069,6 +2202,8 @@ function ActivityAuditSection({
         if (filters.accion !== 'TODOS') params.accion = filters.accion
         if (filters.fechaDesde) params.fechaDesde = filters.fechaDesde
         if (filters.fechaHasta) params.fechaHasta = filters.fechaHasta
+        const selectedBranchId = isSupervisor ? activeBranchId : filters.branchId
+        if (selectedBranchId && selectedBranchId !== 'TODAS') params.branchId = selectedBranchId
         const res = await auditService.list(accessToken, params as any)
         setData(res.items)
         setTotal(res.total)
@@ -2089,7 +2224,7 @@ function ActivityAuditSection({
         setLoading(false)
       }
     },
-    [accessToken, canReadAudit, filters, limit],
+    [accessToken, activeBranchId, canReadAudit, filters, isSupervisor, limit],
   )
 
   useEffect(() => {
@@ -2109,19 +2244,7 @@ function ActivityAuditSection({
               Auditoría de acciones importantes realizadas por los usuarios.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline">{total} registros</Badge>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button type="button" size="sm" variant="outline" disabled>
-                  Exportar CSV
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="max-w-xs text-xs">
-                Exportación disponible en la próxima actualización.
-              </TooltipContent>
-            </Tooltip>
-          </div>
+          <Badge variant="outline">{total} registros</Badge>
         </div>
 
         <Card>
@@ -2219,13 +2342,19 @@ function ActivityAuditSection({
                 <p className="mt-1 text-[11px] text-muted-foreground">Fecha hasta</p>
               </div>
 
-              <Select value={filters.branchId} disabled>
+              <Select
+                value={isSupervisor ? activeBranchId || 'TODAS' : filters.branchId}
+                disabled={isSupervisor || branches.length === 0}
+                onValueChange={(value) =>
+                  setFilters((current) => ({ ...current, branchId: value }))
+                }
+              >
                 <SelectTrigger>
                   <SelectValue placeholder="Sucursal" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="TODAS">Todas las sucursales</SelectItem>
-                  {branches.map((branch) => (
+                  {!isSupervisor && <SelectItem value="TODAS">Todas las sucursales</SelectItem>}
+                  {branches.filter((branch) => !isSupervisor || branch.id === activeBranchId).map((branch) => (
                     <SelectItem key={branch.id} value={branch.id}>
                       {branch.nombre}
                     </SelectItem>

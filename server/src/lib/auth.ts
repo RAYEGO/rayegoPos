@@ -2,6 +2,11 @@ import type { FastifyRequest } from 'fastify'
 import { prisma } from './prisma.js'
 import { isPlatformAdminRole } from '../modules/auth/auth.permissions.js'
 import type { AuthRole } from '../modules/auth/auth.types.js'
+import {
+  canCancelSaleWithRoles,
+  canCloseCashDrawerWithRoles,
+  canValidateCashTurnsWithRoles,
+} from './cashFlowRules.js'
 
 const MODULE_CODE_ALIASES_BACKEND: Readonly<Record<string, readonly string[]>> = {
   ordenesServicio: ['ordenesServicio', 'ordenes_servicio', 'pagosOrdenServicio'],
@@ -212,6 +217,8 @@ export async function getAuthContext(request: FastifyRequest): Promise<AuthConte
       where: { id: companyId, deletedAt: null },
       select: {
         activo: true,
+        esDemo: true,
+        demoUsuarioActivoId: true,
         tipoEmpresaId: true,
         tipoEmpresa: {
           select: {
@@ -243,6 +250,9 @@ export async function getAuthContext(request: FastifyRequest): Promise<AuthConte
       'La empresa se encuentra desactivada. Comunícate con el administrador de plataforma para solicitar su reactivación.',
       'EMPRESA_INACTIVA',
     )
+  }
+  if (companyRaw.esDemo && companyRaw.demoUsuarioActivoId !== userId) {
+    throw createHttpError(401, 'El acceso a esta demo terminó. Comunícate con Admin POS para habilitarlo nuevamente.', 'DEMO_ACCESS_ENDED')
   }
   if (!userCompanyMatch) {
     throw createHttpError(401, 'El usuario no pertenece a la empresa de la sesión.')
@@ -387,24 +397,57 @@ export async function requirePermission(request: FastifyRequest, permissionCode:
   return ctx
 }
 
-const ROLES_CIERRE_CAJA_BOTICA: ReadonlySet<AuthRole> = new Set([
-  'ADMIN',
-  'ADMIN_EMPRESA',
-  'ADMIN_POS',
-  'ADMIN_BOTICA',
-  'SUPERVISOR',
-  'SUPERVISOR_BOTICA',
-])
-const ROLES_CIERRE_CAJA_ST: ReadonlySet<AuthRole> = new Set([
-  'ADMIN',
-  'ADMIN_EMPRESA',
-  'ADMIN_POS',
-  'ADMIN_SERVICIO_TECNICO',
-  'SUPERVISOR',
-  'SUPERVISOR_ST',
-])
 const ROLES_ADMIN_CAJAS_ESTRUCTURAL_BOTICA: ReadonlySet<AuthRole> = new Set(['ADMIN_BOTICA'])
 const ROLES_ADMIN_CAJAS_ESTRUCTURAL_ST: ReadonlySet<AuthRole> = new Set(['ADMIN_SERVICIO_TECNICO'])
+
+/**
+ * ¿El usuario puede administrar la ESTRUCTURA de cajas físicas de su sucursal
+ * (crear, editar, activar/desactivar)? Es una decisión exclusiva del
+ * administrador autorizado del vertical: `ADMIN_BOTICA` para botica y
+ * `ADMIN_SERVICIO_TECNICO` para servicio técnico. Los perfiles legacy (`ADMIN`,
+ * `ADMIN_EMPRESA`) y los supervisores/cajeros NO administran la estructura.
+ *
+ * Predicado puro (sin acceso a datos) para poder reutilizarlo en los guards.
+ */
+export function isCashStructureAdmin(input: {
+  roles: readonly AuthRole[]
+  companyTypeCode: string | null
+}): boolean {
+  const esST = input.companyTypeCode === 'SERVICIO_TECNICO'
+  const permitidos = esST ? ROLES_ADMIN_CAJAS_ESTRUCTURAL_ST : ROLES_ADMIN_CAJAS_ESTRUCTURAL_BOTICA
+  return input.roles.some((r) => permitidos.has(r))
+}
+
+/**
+ * Guard para endpoints de gestión de la estructura de cajas físicas. Aplica
+ * además el permiso `caja.manage` en la ruta; aquí se restringe el rol.
+ */
+export async function requireCanManageCashRegisters(
+  request: FastifyRequest,
+): Promise<PlatformAuthContext> {
+  const ctx = await getAuthContext(request)
+  if (ctx.isPlatformAdmin) {
+    throw createHttpError(
+      403,
+      'El administrador de plataforma no gestiona cajas operativas. Utiliza un rol de empresa.',
+      'ADMIN_CAJAS_SOLO_ROL_EMPRESA',
+    )
+  }
+  const platformCtx = ctx as PlatformAuthContext
+  if (
+    !isCashStructureAdmin({
+      roles: platformCtx.roles,
+      companyTypeCode: platformCtx.companyTypeCode,
+    })
+  ) {
+    throw createHttpError(
+      403,
+      'Solo el administrador autorizado de la empresa puede gestionar la estructura de cajas.',
+      'ADMIN_CAJAS_NO_AUTORIZADO',
+    )
+  }
+  return platformCtx
+}
 
 export async function requireCanCloseCashDrawer(request: FastifyRequest): Promise<AuthContext> {
   const ctx = await getAuthContext(request)
@@ -419,8 +462,10 @@ export async function requireCanCloseCashDrawer(request: FastifyRequest): Promis
   const rolesUsuario = platformCtx.roles
   const tipo = platformCtx.companyTypeCode
   const esST = tipo === 'SERVICIO_TECNICO'
-  const permitidos = esST ? ROLES_CIERRE_CAJA_ST : ROLES_CIERRE_CAJA_BOTICA
-  const puede = rolesUsuario.some((r) => permitidos.has(r))
+  const puede = canCloseCashDrawerWithRoles({
+    roles: rolesUsuario,
+    companyTypeCode: tipo,
+  })
   if (!puede) {
     throw createHttpError(
       403,
@@ -428,6 +473,35 @@ export async function requireCanCloseCashDrawer(request: FastifyRequest): Promis
         ? 'No tienes permisos para cerrar la caja. Contacta al Administrador de Servicio Técnico.'
         : 'No tienes permisos para cerrar la caja. Contacta al Administrador de Botica o Supervisor.',
       'CIERRE_CAJA_NO_AUTORIZADO',
+    )
+  }
+  return ctx
+}
+
+export async function requireCanValidateCashTurns(request: FastifyRequest): Promise<AuthContext> {
+  const ctx = await getAuthContext(request)
+  if (ctx.isPlatformAdmin) {
+    throw createHttpError(
+      403,
+      'El administrador de plataforma no opera turnos de caja. Utiliza un rol de empresa para validarlos.',
+      'VALIDACION_TURNOS_SOLO_ROL_EMPRESA',
+    )
+  }
+  const platformCtx = ctx as PlatformAuthContext
+  const rolesUsuario = platformCtx.roles
+  const tipo = platformCtx.companyTypeCode
+  const esST = tipo === 'SERVICIO_TECNICO'
+  const puede = canValidateCashTurnsWithRoles({
+    roles: rolesUsuario,
+    companyTypeCode: tipo,
+  })
+  if (!puede) {
+    throw createHttpError(
+      403,
+      esST
+        ? 'No tienes permisos para validar turnos de caja. Contacta al Administrador de Servicio Técnico.'
+        : 'No tienes permisos para validar turnos de caja. Contacta al Administrador de Botica o Supervisor.',
+      'VALIDACION_TURNOS_NO_AUTORIZADA',
     )
   }
   return ctx
@@ -443,11 +517,11 @@ export async function requireCanAdminCajasEstructuralmente(request: FastifyReque
     )
   }
   const platformCtx = ctx as PlatformAuthContext
-  const rolesUsuario = platformCtx.roles
-  const tipo = platformCtx.companyTypeCode
-  const esST = tipo === 'SERVICIO_TECNICO'
-  const permitidos = esST ? ROLES_ADMIN_CAJAS_ESTRUCTURAL_ST : ROLES_ADMIN_CAJAS_ESTRUCTURAL_BOTICA
-  const puede = rolesUsuario.some((r) => permitidos.has(r))
+  const esST = platformCtx.companyTypeCode === 'SERVICIO_TECNICO'
+  const puede = isCashStructureAdmin({
+    roles: platformCtx.roles,
+    companyTypeCode: platformCtx.companyTypeCode,
+  })
   if (!puede) {
     throw createHttpError(
       409,
@@ -455,6 +529,42 @@ export async function requireCanAdminCajasEstructuralmente(request: FastifyReque
         ? 'No existen cajas configuradas para esta sucursal. Contacta al Administrador de Servicio Técnico para crear una.'
         : 'No existen cajas configuradas para esta sucursal. Contacta al Administrador de Botica para crear una.',
       'CAJA_INEXISTENTE_SIN_PERMISO_CREACION',
+    )
+  }
+  return ctx
+}
+
+/**
+ * Guard para ANULAR ventas. Exige que el usuario sea ADMIN/SUPERVISOR
+ * autorizado del vertical (misma política que el cierre/validación de caja). El
+ * CAJERO conserva `ventas.manage` para emitir, pero NO anula ventas, aunque
+ * tenga ese permiso.
+ *
+ * El alcance de empresa/sucursal de la venta concreta se verifica además en el
+ * servicio (`resolveSaleCancelScope`), no en este guard.
+ */
+export async function requireCanCancelSales(request: FastifyRequest): Promise<AuthContext> {
+  const ctx = await getAuthContext(request)
+  if (ctx.isPlatformAdmin) {
+    throw createHttpError(
+      403,
+      'El administrador de plataforma no opera ventas. Utiliza un rol de empresa para anular.',
+      'ANULACION_VENTA_SOLO_ROL_EMPRESA',
+    )
+  }
+  const platformCtx = ctx as PlatformAuthContext
+  const esST = platformCtx.companyTypeCode === 'SERVICIO_TECNICO'
+  const puede = canCancelSaleWithRoles({
+    roles: platformCtx.roles,
+    companyTypeCode: platformCtx.companyTypeCode,
+  })
+  if (!puede) {
+    throw createHttpError(
+      403,
+      esST
+        ? 'No tienes permisos para anular ventas. Contacta al Administrador de Servicio Técnico o Supervisor.'
+        : 'No tienes permisos para anular ventas. Contacta al Administrador de Botica o Supervisor.',
+      'ANULACION_VENTA_NO_AUTORIZADA',
     )
   }
   return ctx

@@ -249,6 +249,47 @@ type PackagingConfigPayload = Pick<
   | 'cadenaEmpaque'
 >
 
+async function assertProductReferencesBelongToCompany(
+  tx: Prisma.TransactionClient,
+  payload: CreateProductPayload,
+  companyId: string,
+) {
+  const principleIds = [...new Set(resolveProductActivePrincipleIds(payload))]
+  const presentationIds = [...new Set([
+    payload.presentacionId,
+    payload.compraPresentacionId,
+    payload.basePresentacionId,
+    ...(payload.presentacionesEmpaque ?? []).map((entry) => entry.presentacionId),
+    ...(payload.conversionesEmpaque ?? []).flatMap((entry) => [entry.desdePresentacionId, entry.haciaPresentacionId]),
+    ...(payload.cadenaEmpaque ?? []).map((entry) => entry.presentacionId),
+  ].filter((id): id is string => Boolean(id?.trim()))) ]
+
+  const [category, commercialType, unit, laboratory, principles, presentations] = await Promise.all([
+    tx.categoria.findFirst({ where: { id: payload.categoriaId, empresaId: companyId, deletedAt: null }, select: { id: true } }),
+    tx.tipoComercial.findFirst({ where: { id: payload.tipoComercialId, empresaId: companyId, deletedAt: null }, select: { id: true } }),
+    tx.unidadMedida.findFirst({ where: { id: payload.unidadMedidaId, empresaId: companyId, deletedAt: null }, select: { id: true } }),
+    payload.laboratorioId
+      ? tx.laboratorio.findFirst({ where: { id: payload.laboratorioId, empresaId: companyId, deletedAt: null }, select: { id: true } })
+      : Promise.resolve(true),
+    principleIds.length
+      ? tx.principioActivo.findMany({ where: { id: { in: principleIds }, empresaId: companyId, deletedAt: null }, select: { id: true } })
+      : Promise.resolve([]),
+    presentationIds.length
+      ? tx.presentacion.findMany({ where: { id: { in: presentationIds }, empresaId: companyId, deletedAt: null }, select: { id: true } })
+      : Promise.resolve([]),
+  ])
+
+  if (!category || !commercialType || !unit || laboratory === null) {
+    throw createHttpError(400, 'Una categoría, tipo comercial, unidad o laboratorio no pertenece a esta empresa o ya no está disponible.')
+  }
+  if (principles.length !== principleIds.length) {
+    throw createHttpError(400, 'Uno de los principios activos no pertenece a esta empresa o ya no está disponible.')
+  }
+  if (presentations.length !== presentationIds.length) {
+    throw createHttpError(400, 'Una de las presentaciones no pertenece a esta empresa o ya no está disponible.')
+  }
+}
+
 function createHttpError(statusCode: number, message: string) {
   const error = new Error(message) as Error & { statusCode: number }
   error.statusCode = statusCode
@@ -2603,6 +2644,7 @@ export async function createProduct(
     const codigoInterno = await resolveUniqueInternalProductCode(companyId)
     const product = await prisma.$transaction(
       async (tx) => {
+        await assertProductReferencesBelongToCompany(tx, payload, companyId)
         const packagingConfig = await buildPackagingConfig(tx, payload, {
           companyId,
         })
@@ -2736,6 +2778,7 @@ export async function updateProduct(
   try {
     const updated = await prisma.$transaction(
       async (tx) => {
+        await assertProductReferencesBelongToCompany(tx, payload, companyId)
         const packagingConfig = await buildPackagingConfig(tx, payload, {
           companyId,
         })

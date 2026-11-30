@@ -19,7 +19,7 @@ type CanonicalPermission = {
   descripcion: string
 }
 
-const CANONICAL_PERMISSIONS: CanonicalPermission[] = [
+export const CANONICAL_PERMISSIONS: CanonicalPermission[] = [
   { codigo: 'dashboard.read', modulo: 'General', nombre: 'Ver dashboard', descripcion: 'Permite acceder al panel principal y sus indicadores.' },
   { codigo: 'ventas.read', modulo: 'Ventas', nombre: 'Ver ventas', descripcion: 'Permite acceder al módulo de ventas.' },
   { codigo: 'ventas.manage', modulo: 'Ventas', nombre: 'Gestionar ventas', descripcion: 'Permite realizar operaciones de venta que modifican el estado de una venta, incluyendo crear y cancelar ventas.' },
@@ -35,6 +35,8 @@ const CANONICAL_PERMISSIONS: CanonicalPermission[] = [
   { codigo: 'proveedores.manage', modulo: 'Proveedores', nombre: 'Gestionar proveedores', descripcion: 'Permite crear, editar y cambiar el estado de proveedores.' },
   { codigo: 'caja.read', modulo: 'Caja', nombre: 'Ver caja', descripcion: 'Permite operar y consultar el módulo de caja.' },
   { codigo: 'caja.manage', modulo: 'Caja', nombre: 'Gestionar caja', descripcion: 'Permite realizar operaciones de gestión de caja que modifican su estado, incluyendo apertura y operaciones administrativas de caja.' },
+  { codigo: 'caja.cierre.manage', modulo: 'Caja', nombre: 'Cierre definitivo de caja', descripcion: 'Permite realizar el cierre definitivo de una apertura física de caja (solo administradores y supervisores autorizados).' },
+  { codigo: 'caja.turnos.supervisar', modulo: 'Caja', nombre: 'Supervisar turnos de caja', descripcion: 'Permite consultar los turnos de caja pendientes de validación de las sucursales autorizadas (solo administradores y supervisores).' },
   { codigo: 'usuarios.read', modulo: 'Seguridad', nombre: 'Ver usuarios', descripcion: 'Permite acceder a usuarios, roles y permisos.' },
   { codigo: 'usuarios.manage', modulo: 'Seguridad', nombre: 'Gestionar usuarios', descripcion: 'Permite crear, editar y cambiar el estado de usuarios.' },
   { codigo: 'sesiones.read', modulo: 'Seguridad', nombre: 'Ver sesiones', descripcion: 'Permite consultar sesiones activas y recientes.' },

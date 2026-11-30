@@ -44,7 +44,6 @@ export type DashboardCashDrawer = {
   expectedAmount: number
   countedAmount: number
   differenceAmount: number
-  closePending: boolean
   lastCashCount: {
     createdAt: string
     expectedCashAmount: number
@@ -76,11 +75,6 @@ export type DashboardOverviewResponse = {
   alerts: {
     expiringLotsCount: number
     lowStockProductsCount: number
-    cashClosePending: {
-      openingId: string
-      openedAt: string
-      openedDateLabel: string
-    } | null
     expiringLots: DashboardExpiringLot[]
     lowStockProducts: DashboardLowStockProduct[]
   }

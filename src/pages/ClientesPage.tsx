@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { X } from 'lucide-react'
@@ -14,6 +14,12 @@ import {
   ShieldAlert,
   Trash2,
   Wrench,
+  Users,
+  History,
+  Wallet,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -73,9 +79,8 @@ import type {
   OrdenServicio,
 } from '@/types/rayegotech'
 import { toast } from 'sonner'
-import { FormPaymentMethodTwoLevelSelect } from '@/components/ui/payment-method-selector'
+import { PaymentMethodButtons } from '@/components/ui/payment-method-buttons'
 import { CustomerFormDialog } from '@/components/customers/CustomerFormDialog'
-import type { PaymentMethodOption } from '@/lib/payment-methods'
 
 const customerPaymentSchema = z
   .object({
@@ -183,6 +188,9 @@ function CustomerAutocomplete({
 }) {
   const [query, setQuery] = useState('')
   const [isOpen, setIsOpen] = useState(false)
+  const [activeIndex, setActiveIndex] = useState(0)
+  const listId = useId()
+  const selected = customers.find((customer) => customer.id === value)
 
   const filteredCustomers = useMemo(() => {
     const normalized = query.trim().toLowerCase()
@@ -195,22 +203,43 @@ function CustomerAutocomplete({
   return (
     <div className="relative">
       <Input
+        role="combobox"
+        aria-label={placeholder}
+        aria-expanded={isOpen}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={isOpen && filteredCustomers[activeIndex] ? `${listId}-${activeIndex}` : undefined}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value)
+          setActiveIndex(0)
           setIsOpen(true)
         }}
-        onFocus={() => setIsOpen(true)}
-        onBlur={() => window.setTimeout(() => setIsOpen(false), 120)}
-        placeholder={placeholder}
+        onFocus={() => { setActiveIndex(0); setIsOpen(true) }}
+        onBlur={() => setIsOpen(false)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') { setIsOpen(false); return }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            setIsOpen(true)
+            setActiveIndex((index) => Math.max(0, Math.min(filteredCustomers.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1))))
+          }
+          if (event.key === 'Enter' && isOpen && filteredCustomers[activeIndex]) {
+            event.preventDefault()
+            onValueChange(filteredCustomers[activeIndex].id)
+            setQuery('')
+            setIsOpen(false)
+          }
+        }}
+        placeholder={selected ? getCustomerDisplayName(selected) : placeholder}
       />
       {isOpen ? (
         <Card className="absolute z-50 mt-1 w-full overflow-hidden p-1 shadow-lg">
-          <div className="max-h-72 overflow-y-auto">
+          <div id={listId} role="listbox" className="max-h-72 overflow-y-auto">
             {filteredCustomers.length === 0 ? (
               <div className="px-3 py-2 text-sm text-muted-foreground">Sin resultados</div>
             ) : (
-              filteredCustomers.map((customer) => {
+              filteredCustomers.map((customer, index) => {
                 const name = getCustomerDisplayName(customer)
                 const document = customer.numeroDocumento ? ` · ${customer.numeroDocumento}` : ''
                 const isActive = customer.id === value
@@ -218,10 +247,13 @@ function CustomerAutocomplete({
                 return (
                   <button
                     key={customer.id}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={isActive}
                     type="button"
                     className={
-                      'flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm ' +
-                      (isActive ? 'bg-muted/80' : 'hover:bg-muted/60')
+                      'flex min-h-11 w-full items-center justify-between gap-3 rounded-md border border-transparent px-3 py-2 text-left text-sm ' +
+                      (index === activeIndex || isActive ? 'border-primary/30 bg-primary/10' : 'hover:bg-muted/60')
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
@@ -280,6 +312,10 @@ export function ClientesPage() {
     setActiveTab((prev) => (tabIsAllowed[prev] ? prev : 'padron'))
   }, [hasEquiposTab, hasOrdenesRTTab, hasPagosOSTab, hasGarantiasTab])
   const [selectedCustomerId, setSelectedCustomerId] = useState('')
+  const currentCustomerIdRef = useRef(selectedCustomerId)
+  currentCustomerIdRef.current = selectedCustomerId
+  const salesRequestRef = useRef(0)
+  const accountRequestRef = useRef(0)
   const [customerSales, setCustomerSales] = useState<CustomerSalesResponse['sales']>([])
   const [customerSalesLoading, setCustomerSalesLoading] = useState(false)
   const [customerSalesError, setCustomerSalesError] = useState<string | null>(null)
@@ -289,6 +325,7 @@ export function ClientesPage() {
   const [accountStatementLoading, setAccountStatementLoading] = useState(false)
   const [accountStatementError, setAccountStatementError] = useState<string | null>(null)
   const [search, setSearch] = useState('')
+  const [page, setPage] = useState(1)
   const [statusFilter, setStatusFilter] = useState<'todos' | CustomerStatusFilter>('todos')
   const [dashboard, setDashboard] = useState<CustomersDashboardResponse>(defaultDashboard)
   const [isLoading, setIsLoading] = useState(true)
@@ -300,7 +337,6 @@ export function ClientesPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false)
   const [isPaymentSubmitting, setIsPaymentSubmitting] = useState(false)
-  const [paymentMethodResetKey, setPaymentMethodResetKey] = useState(0)
   const paymentAmountInputRef = useRef<HTMLInputElement | null>(null)
 
   // ================ RayegoTech: tabs RT por cliente ================
@@ -331,6 +367,35 @@ export function ClientesPage() {
     return dashboard.customers.find((customer) => customer.id === selectedCustomerId) ?? null
   }, [dashboard.customers, selectedCustomerId])
 
+  const filteredCustomers = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase('es-PE')
+    return dashboard.customers.filter((customer) =>
+      (statusFilter === 'todos' || customer.activo === (statusFilter === 'activo')) &&
+      (!query || getCustomerSearchTokens(customer).includes(query)),
+    )
+  }, [dashboard.customers, search, statusFilter])
+  const pageCount = Math.max(1, Math.ceil(filteredCustomers.length / 25))
+  const currentPage = Math.min(page, pageCount)
+  const visibleCustomers = filteredCustomers.slice((currentPage - 1) * 25, currentPage * 25)
+  useEffect(() => { setPage(1) }, [search, statusFilter])
+
+  function openCustomerWorkspace(customer: CustomerItem, tab: 'historial-compras' | 'estado-cuenta') {
+    selectCustomer(customer.id)
+    setActiveTab(tab)
+  }
+
+  function selectCustomer(id: string) {
+    if (id !== selectedCustomerId) {
+      setCustomerSales([])
+      setCustomerSalesError(null)
+      setAccountStatement(null)
+      setAccountStatementError(null)
+      setCustomerSalesLoading(true)
+      setAccountStatementLoading(true)
+    }
+    setSelectedCustomerId(id)
+  }
+
   const _accountSummary = useMemo(() => {
     if (!selectedCustomer) {
       return null
@@ -345,6 +410,10 @@ export function ClientesPage() {
     return { creditLimit, outstanding, available }
   }, [accountStatement, selectedCustomer])
   void _accountSummary
+  const isRefreshing = isLoading || Boolean(selectedCustomerId && (
+    (activeTab === 'historial-compras' && customerSalesLoading) ||
+    (activeTab === 'estado-cuenta' && accountStatementLoading)
+  ))
 
   const handleUnauthorized = useHandleUnauthorized('ClientesPage')
 
@@ -357,10 +426,7 @@ export function ClientesPage() {
     setError(null)
 
     try {
-      const response = await customersService.getDashboard(accessToken, {
-        search,
-        status: statusFilter === 'todos' ? undefined : statusFilter,
-      })
+      const response = await customersService.getDashboard(accessToken)
       setDashboard(response)
     } catch (nextError) {
       if (nextError instanceof ApiError && nextError.status === 401) {
@@ -373,25 +439,28 @@ export function ClientesPage() {
     } finally {
       setIsLoading(false)
     }
-  }, [accessToken, handleUnauthorized, search, statusFilter])
+  }, [accessToken, handleUnauthorized])
 
   useEffect(() => {
     void loadDashboard()
   }, [loadDashboard])
 
   const loadCustomerSales = useCallback(
-    async (customerId: string) => {
+    async (customerId: string, background = false) => {
       if (!accessToken) {
         return
       }
 
-      setCustomerSalesLoading(true)
+      if (!background) setCustomerSalesLoading(true)
       setCustomerSalesError(null)
+      const requestId = ++salesRequestRef.current
 
       try {
         const response = await customersService.getSales(accessToken, customerId)
+        if (requestId !== salesRequestRef.current || currentCustomerIdRef.current !== customerId) return
         setCustomerSales(response.sales)
       } catch (nextError) {
+        if (requestId !== salesRequestRef.current || currentCustomerIdRef.current !== customerId) return
         if (nextError instanceof ApiError && nextError.status === 401) {
           await handleUnauthorized()
           return
@@ -400,25 +469,28 @@ export function ClientesPage() {
         setCustomerSales([])
         setCustomerSalesError(getApiErrorMessage(nextError))
       } finally {
-        setCustomerSalesLoading(false)
+        if (requestId === salesRequestRef.current && currentCustomerIdRef.current === customerId) setCustomerSalesLoading(false)
       }
     },
     [accessToken, handleUnauthorized],
   )
 
   const loadAccountStatement = useCallback(
-    async (customerId: string) => {
+    async (customerId: string, background = false) => {
       if (!accessToken) {
         return
       }
 
-      setAccountStatementLoading(true)
+      if (!background) setAccountStatementLoading(true)
       setAccountStatementError(null)
+      const requestId = ++accountRequestRef.current
 
       try {
         const response = await customersService.getAccountStatement(accessToken, customerId)
+        if (requestId !== accountRequestRef.current || currentCustomerIdRef.current !== customerId) return
         setAccountStatement(response)
       } catch (nextError) {
+        if (requestId !== accountRequestRef.current || currentCustomerIdRef.current !== customerId) return
         if (nextError instanceof ApiError && nextError.status === 401) {
           await handleUnauthorized()
           return
@@ -427,7 +499,7 @@ export function ClientesPage() {
         setAccountStatement(null)
         setAccountStatementError(getApiErrorMessage(nextError))
       } finally {
-        setAccountStatementLoading(false)
+        if (requestId === accountRequestRef.current && currentCustomerIdRef.current === customerId) setAccountStatementLoading(false)
       }
     },
     [accessToken, handleUnauthorized],
@@ -601,7 +673,6 @@ export function ClientesPage() {
       referenciaExterna: null,
       observaciones: null,
     })
-    setPaymentMethodResetKey((prev) => prev + 1)
     setIsPaymentDialogOpen(true)
     window.requestAnimationFrame(() => {
       if (paymentAmountInputRef.current) {
@@ -708,6 +779,7 @@ export function ClientesPage() {
       await Promise.all([
         loadAccountStatement(selectedCustomerId),
         loadCustomerSales(selectedCustomerId),
+        loadDashboard(),
       ])
     } catch (nextError) {
       if (nextError instanceof ApiError && nextError.status === 401) {
@@ -727,12 +799,12 @@ export function ClientesPage() {
 
     const interval = window.setInterval(() => {
       if (activeTab === 'historial-compras') {
-        void loadCustomerSales(selectedCustomerId)
+        void loadCustomerSales(selectedCustomerId, true)
         return
       }
 
       if (activeTab === 'estado-cuenta') {
-        void loadAccountStatement(selectedCustomerId)
+        void loadAccountStatement(selectedCustomerId, true)
       }
     }, 15000)
 
@@ -803,9 +875,19 @@ export function ClientesPage() {
   }
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="mx-auto w-full max-w-[1600px] space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-bold text-foreground">Clientes</h1>
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-bold text-foreground"><Users className="h-5 w-5 text-primary" />Clientes</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Padrón, compras y crédito de tus clientes.</p>
+        </div>
+        <Button type="button" variant="outline" disabled={isRefreshing} onClick={() => {
+          if (selectedCustomerId && activeTab === 'historial-compras') void loadCustomerSales(selectedCustomerId)
+          else if (selectedCustomerId && activeTab === 'estado-cuenta') void loadAccountStatement(selectedCustomerId)
+          else void loadDashboard()
+        }}>
+          <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />Actualizar
+        </Button>
       </div>
 
       <Tabs
@@ -816,10 +898,10 @@ export function ClientesPage() {
         className="w-full"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <TabsList>
-            <TabsTrigger value="padron">Padrón</TabsTrigger>
-            <TabsTrigger value="historial-compras">Historial de compras</TabsTrigger>
-            <TabsTrigger value="estado-cuenta">Estado de cuenta</TabsTrigger>
+          <TabsList className="h-auto max-w-full flex-wrap justify-start gap-1 rounded-lg border p-1">
+            <TabsTrigger value="padron" className="min-h-10 gap-2"><Users className="h-4 w-4" />Padrón</TabsTrigger>
+            <TabsTrigger value="historial-compras" className="min-h-10 gap-2"><History className="h-4 w-4" />Historial de compras</TabsTrigger>
+            <TabsTrigger value="estado-cuenta" className="min-h-10 gap-2"><Wallet className="h-4 w-4" />Estado de cuenta</TabsTrigger>
             {hasEquiposTab ? (
               <TabsTrigger value="equipos-cliente">
                 <MonitorCog className="mr-1 h-4 w-4" /> Equipos
@@ -855,6 +937,7 @@ export function ClientesPage() {
                 <Input
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
+                  aria-label="Buscar clientes"
                   placeholder="Buscar por nombre, documento, teléfono o correo"
                   className="pl-9"
                 />
@@ -878,7 +961,14 @@ export function ClientesPage() {
             </div>
           </Card>
 
-          {isLoading ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm" aria-live="polite">
+            <p className="text-muted-foreground">{filteredCustomers.length} clientes encontrados</p>
+            <div className="flex flex-wrap gap-2">
+              <Badge variant="success">{dashboard.summary.activeCustomers} activos</Badge>
+              <Badge variant="outline">{dashboard.customers.filter((customer) => customer.saldoPendiente > 0).length} con saldo pendiente</Badge>
+            </div>
+          </div>
+          {isLoading && dashboard.customers.length === 0 ? (
             <div className="flex items-center justify-center py-8">
               <Loader className="h-7 w-7" />
             </div>
@@ -886,7 +976,7 @@ export function ClientesPage() {
             <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
               {error}
             </div>
-          ) : dashboard.customers.length === 0 ? (
+          ) : filteredCustomers.length === 0 ? (
             <div className="rounded-xl border border-dashed p-8 text-center">
               <p className="text-sm font-medium text-foreground">
                 No hay clientes registrados con los filtros actuales
@@ -898,7 +988,7 @@ export function ClientesPage() {
           ) : (
             <>
               <div className="space-y-3 md:hidden">
-                {dashboard.customers.map((customer) => (
+                {visibleCustomers.map((customer) => (
                   <Card key={customer.id} className="p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
@@ -913,7 +1003,7 @@ export function ClientesPage() {
                       </div>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+                          <Button variant="ghost" size="sm" className="h-11 w-11 p-0" aria-label="Acciones del cliente">
                             <MoreVertical className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -950,7 +1040,7 @@ export function ClientesPage() {
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span>Última compra</span>
-                        <span className="text-foreground/80">Nunca</span>
+                        <span className="text-foreground/80">{customer.lastPurchaseAt ? formatDateTime(customer.lastPurchaseAt) : 'Sin compras'}</span>
                       </div>
                       <div className="flex items-center justify-between gap-2">
                         <span>Saldo pendiente</span>
@@ -958,6 +1048,10 @@ export function ClientesPage() {
                           {formatCurrency(customer.saldoPendiente)}
                         </span>
                       </div>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button variant="outline" onClick={() => openCustomerWorkspace(customer, 'historial-compras')}><History />Historial</Button>
+                      <Button variant="outline" onClick={() => openCustomerWorkspace(customer, 'estado-cuenta')}><Wallet />Estado de cuenta</Button>
                     </div>
                   </Card>
                 ))}
@@ -973,21 +1067,22 @@ export function ClientesPage() {
                           <TableHead className="hidden lg:table-cell">Documento</TableHead>
                           <TableHead className="hidden md:table-cell">Teléfono</TableHead>
                           <TableHead className="hidden lg:table-cell">Última compra</TableHead>
-                          <TableHead className="hidden lg:table-cell">Saldo pendiente</TableHead>
+                          <TableHead className="text-right">Saldo pendiente</TableHead>
                           <TableHead>Estado</TableHead>
                           <TableHead className="w-[80px] text-right">Acciones</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {dashboard.customers.map((customer) => (
+                        {visibleCustomers.map((customer) => (
                           <TableRow key={customer.id}>
                             <TableCell>
                               <div className="space-y-1">
-                                <p className="font-medium text-foreground">
+                                <button type="button" className="rounded-md border border-input px-2 py-1 text-left font-medium text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => openCustomerWorkspace(customer, 'historial-compras')}>
                                   {customer.nombreCompleto ?? customer.razonSocial ?? 'Cliente'}
-                                </p>
+                                </button>
                                 <p className="text-xs text-muted-foreground">
                                   {customer.tipoPersona}
+                                  <span className="ml-2 lg:hidden">{customer.numeroDocumento}</span>
                                 </p>
                               </div>
                             </TableCell>
@@ -1000,10 +1095,12 @@ export function ClientesPage() {
                               {customer.telefono || '—'}
                             </TableCell>
                             <TableCell className="hidden lg:table-cell text-muted-foreground">
-                              Nunca
+                              {customer.lastPurchaseAt ? formatDateTime(customer.lastPurchaseAt) : 'Sin compras'}
                             </TableCell>
-                            <TableCell className="hidden lg:table-cell text-muted-foreground">
-                              {formatCurrency(customer.saldoPendiente)}
+                            <TableCell className="text-right">
+                              <Button variant="outline" className={customer.saldoPendiente > 0 ? 'border-amber-500/50 text-amber-800 dark:text-amber-300' : ''} onClick={() => openCustomerWorkspace(customer, 'estado-cuenta')} aria-label={`Ver estado de cuenta de ${getCustomerDisplayName(customer)}`}>
+                                <Wallet className="h-4 w-4" />{formatCurrency(customer.saldoPendiente)}
+                              </Button>
                             </TableCell>
                             <TableCell>
                               <Badge variant={getCustomerStatusVariant(customer.activo)}>
@@ -1013,7 +1110,7 @@ export function ClientesPage() {
                             <TableCell className="text-right">
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+                                  <Button variant="ghost" size="sm" className="h-11 w-11 p-0" aria-label="Acciones del cliente">
                                     <MoreVertical className="h-4 w-4" />
                                   </Button>
                                 </DropdownMenuTrigger>
@@ -1045,6 +1142,13 @@ export function ClientesPage() {
               </div>
             </>
           )}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 text-sm">
+            <p className="text-muted-foreground">Página {currentPage} de {pageCount} · Hasta 25 clientes por página</p>
+            <div className="flex gap-2">
+              <Button variant="outline" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}><ChevronLeft />Anterior</Button>
+              <Button variant="outline" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Siguiente<ChevronRight /></Button>
+            </div>
+          </div>
         </TabsContent>
 
         <TabsContent value="historial-compras" className="space-y-4 pt-4">
@@ -1060,7 +1164,7 @@ export function ClientesPage() {
                 customers={dashboard.customers}
                 value={selectedCustomerId}
                 onValueChange={(value) => {
-                  setSelectedCustomerId(value)
+                  selectCustomer(value)
                 }}
                 placeholder="Buscar cliente por nombre o documento"
               />
@@ -1084,7 +1188,7 @@ export function ClientesPage() {
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="h-8 w-8 shrink-0"
+                    className="h-10 w-10 shrink-0"
                     onClick={handleClearSelectedClient}
                   >
                     <X className="h-4 w-4" />
@@ -1197,7 +1301,7 @@ export function ClientesPage() {
                 customers={dashboard.customers}
                 value={selectedCustomerId}
                 onValueChange={(value) => {
-                  setSelectedCustomerId(value)
+                  selectCustomer(value)
                 }}
                 placeholder="Buscar cliente por nombre o documento"
               />
@@ -1221,7 +1325,7 @@ export function ClientesPage() {
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="h-8 w-8 shrink-0"
+                    className="h-10 w-10 shrink-0"
                     onClick={handleClearSelectedClient}
                   >
                     <X className="h-4 w-4" />
@@ -1232,7 +1336,7 @@ export function ClientesPage() {
             ) : null}
           </Card>
 
-          {!selectedCustomer || !accountStatement?.totals ? (
+          {!selectedCustomer ? (
             <div className="rounded-xl border border-dashed p-8 text-center">
               <p className="text-sm font-medium text-foreground">
                 Selecciona un cliente para consultar su saldo y movimientos.
@@ -1257,7 +1361,7 @@ export function ClientesPage() {
             <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
               {accountStatementError}
             </div>
-          ) : (
+          ) : accountStatement?.totals ? (
             <>
               <div className="grid gap-3 md:grid-cols-3">
                 <Card className="p-4">
@@ -1361,7 +1465,7 @@ export function ClientesPage() {
                 </CardContent>
               </Card>
             </>
-          )}
+          ) : null}
         </TabsContent>
 
         {hasEquiposTab ? (
@@ -1380,7 +1484,7 @@ export function ClientesPage() {
                 <CustomerAutocomplete
                   customers={dashboard.customers}
                   value={selectedCustomerId}
-                  onValueChange={(value) => setSelectedCustomerId(value)}
+                  onValueChange={(value) => selectCustomer(value)}
                   placeholder="Seleccionar cliente"
                 />
               </div>
@@ -1397,7 +1501,7 @@ export function ClientesPage() {
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 shrink-0"
+                      className="h-10 w-10 shrink-0"
                       onClick={handleClearSelectedClient}
                     >
                       <X className="h-4 w-4" />
@@ -1485,7 +1589,7 @@ export function ClientesPage() {
                 <CustomerAutocomplete
                   customers={dashboard.customers}
                   value={selectedCustomerId}
-                  onValueChange={(value) => setSelectedCustomerId(value)}
+                  onValueChange={(value) => selectCustomer(value)}
                   placeholder="Seleccionar cliente"
                 />
               </div>
@@ -1502,7 +1606,7 @@ export function ClientesPage() {
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 shrink-0"
+                      className="h-10 w-10 shrink-0"
                       onClick={handleClearSelectedClient}
                     >
                       <X className="h-4 w-4" />
@@ -1604,7 +1708,7 @@ export function ClientesPage() {
                 <CustomerAutocomplete
                   customers={dashboard.customers}
                   value={selectedCustomerId}
-                  onValueChange={(value) => setSelectedCustomerId(value)}
+                  onValueChange={(value) => selectCustomer(value)}
                   placeholder="Seleccionar cliente"
                 />
               </div>
@@ -1621,7 +1725,7 @@ export function ClientesPage() {
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 shrink-0"
+                      className="h-10 w-10 shrink-0"
                       onClick={handleClearSelectedClient}
                     >
                       <X className="h-4 w-4" />
@@ -1700,7 +1804,7 @@ export function ClientesPage() {
                 <CustomerAutocomplete
                   customers={dashboard.customers}
                   value={selectedCustomerId}
-                  onValueChange={(value) => setSelectedCustomerId(value)}
+                  onValueChange={(value) => selectCustomer(value)}
                   placeholder="Seleccionar cliente"
                 />
               </div>
@@ -1717,7 +1821,7 @@ export function ClientesPage() {
                       type="button"
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 shrink-0"
+                      className="h-10 w-10 shrink-0"
                       onClick={handleClearSelectedClient}
                     >
                       <X className="h-4 w-4" />
@@ -1869,6 +1973,12 @@ export function ClientesPage() {
                 ) : null}
               </div>
 
+              <Controller control={paymentForm.control} name="formaPagoId" render={({ field, fieldState }) => (
+                <PaymentMethodButtons value={field.value} onChange={field.onChange}
+                  methods={accountStatement?.options.paymentMethods ?? []}
+                  disabled={isPaymentSubmitting} error={fieldState.error?.message} />
+              )} />
+
               <div className="space-y-2">
                 <label className="text-sm font-medium">
                   Monto a pagar <span className="text-rose-600">*</span>
@@ -1879,6 +1989,7 @@ export function ClientesPage() {
                   return (
                     <div className="space-y-1">
                       <Input
+                        disabled={!paymentForm.watch('formaPagoId') || isPaymentSubmitting}
                         ref={paymentAmountInputRef}
                         type="number"
                         step="0.01"
@@ -1936,17 +2047,7 @@ export function ClientesPage() {
                 })()}
               </div>
 
-              <FormPaymentMethodTwoLevelSelect
-                key={paymentMethodResetKey}
-                control={paymentForm.control}
-                name="formaPagoId"
-                methods={
-                  (accountStatement?.options?.paymentMethods ??
-                    []) as PaymentMethodOption[]
-                }
-                required
-                id="customer-payment"
-              />
+
 
               <div className="space-y-2">
                 <label className="text-sm font-medium">Referencia</label>
@@ -2003,7 +2104,7 @@ export function ClientesPage() {
               >
                 Cancelar
               </Button>
-              <Button type="submit" disabled={isPaymentSubmitting}>
+              <Button type="submit" variant="success" disabled={isPaymentSubmitting || !paymentForm.watch('formaPagoId')}>
                 {isPaymentSubmitting ? (
                   <>
                     <Loader className="mr-2 h-4 w-4" />
@@ -2031,11 +2132,6 @@ export function ClientesPage() {
         accessToken={accessToken}
         tiposDocumento={dashboard.options.tiposDocumento}
         tiposPersona={dashboard.options.tiposPersona}
-        onSuccess={async () => {
-          if (editingCustomer) {
-            void loadDashboard()
-          }
-        }}
         refreshDashboardCallback={loadDashboard}
       />
 

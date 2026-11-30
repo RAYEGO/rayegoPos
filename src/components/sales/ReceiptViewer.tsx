@@ -31,7 +31,6 @@ export function ReceiptViewer({ receipt, className }: ReceiptViewerProps) {
     () => receipt.payments.reduce((sum, payment) => sum + payment.amount, 0),
     [receipt.payments],
   )
-
   return (
     <div
       className={[

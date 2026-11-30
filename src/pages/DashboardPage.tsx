@@ -41,7 +41,8 @@ import {
 import { Loader } from '@/components/ui/loader'
 import { useAuth } from '@/hooks/useAuth'
 import { useAuthorization } from '@/hooks/useAuthorization'
-import { useBusinessFeatures } from '@/hooks/useBusinessFeatures'
+import { adminPosService } from '@/services/adminPosService'
+import type { PlatformDashboardResponse } from '@/types/admin-pos'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { dashboardService } from '@/services/dashboardService'
@@ -93,7 +94,6 @@ const defaultDashboard: DashboardOverviewResponse = {
   alerts: {
     expiringLotsCount: 0,
     lowStockProductsCount: 0,
-    cashClosePending: null,
     expiringLots: [],
     lowStockProducts: [],
   },
@@ -242,7 +242,7 @@ export function DashboardPage() {
     <div className="min-h-full bg-background">
       <div className="mx-auto w-full max-w-[1440px] space-y-4 p-3 pb-10 sm:p-4 lg:p-6">
         {isPlatformAdmin ? (
-          <PlatformAdminDashboardContent />
+          <PlatformAdminDashboardContent accessToken={accessToken} />
         ) : (
           <CompanyDashboardContent
             greetingName={greetingName}
@@ -259,7 +259,6 @@ export function DashboardPage() {
             onNavigateToPurchases={() => navigate(paths.compras)}
             onNavigateToUsers={() => navigate(paths.usuarios)}
             onNavigateToReports={() => navigate(paths.reportes)}
-            onNavigateToCashier={() => navigate(paths.caja)}
             onNavigateToActivity={() => navigate(paths.usuarios)}
           />
         )}
@@ -268,82 +267,37 @@ export function DashboardPage() {
   )
 }
 
-type PlatformStatsTipoEmpresa = { codigo: string; nombre: string; color: string; empresasCount: number }
-type PlatformStatsActivity = { id: string; createdAt: string; title: string; subtitle: string; variant: 'info' | 'success' | 'warning' }
-
-type PlatformStats = {
-  empresasRegistradas: number
-  empresasActivas: number
-  administradoresRegistrados: number
-  tiposEmpresa: PlatformStatsTipoEmpresa[]
-  recentActivity: PlatformStatsActivity[]
-}
-
-const PLATFORM_STATS: PlatformStats = {
-  empresasRegistradas: 2,
-  empresasActivas: 2,
-  administradoresRegistrados: 2,
-  tiposEmpresa: [
-    { codigo: 'BOTICA', nombre: 'Botica / Farmacia', color: '#2563eb', empresasCount: 1 },
-    { codigo: 'SERVICIO_TECNICO', nombre: 'Servicio Técnico', color: '#16a34a', empresasCount: 1 },
-  ],
-  recentActivity: [
-    {
-      id: 'a1',
-      createdAt: new Date(Date.now() - 1000 * 60 * 14).toISOString(),
-      title: 'Nueva empresa registrada',
-      subtitle: 'Electro Servicios SAC · SERVICIO_TECNICO',
-      variant: 'success',
-    },
-    {
-      id: 'a2',
-      createdAt: new Date(Date.now() - 1000 * 60 * 60 * 2).toISOString(),
-      title: 'Módulos actualizados',
-      subtitle: 'BOTICA · +Equipos · -Lotes',
-      variant: 'info',
-    },
-    {
-      id: 'a3',
-      createdAt: new Date(Date.now() - 1000 * 60 * 60 * 5).toISOString(),
-      title: 'Administrador asignado',
-      subtitle: 'Jefe de Servicios · Electro Servicios SAC',
-      variant: 'info',
-    },
-    {
-      id: 'a4',
-      createdAt: new Date(Date.now() - 1000 * 60 * 60 * 24).toISOString(),
-      title: 'Tipo empresa desactivado',
-      subtitle: 'OPTICA (próximamente)',
-      variant: 'warning',
-    },
-  ],
-}
-
-function PlatformAdminDashboardContent() {
+function PlatformAdminDashboardContent({ accessToken }: { accessToken: string }) {
   const navigate = useNavigate()
-  const { isFeatureEnabled } = useBusinessFeatures()
-  const hasSTCard = isFeatureEnabled('dashboard_card_technical_service')
-  const filteredPlatformStats: PlatformStats = useMemo(() => {
-    const base = PLATFORM_STATS
-    const tiposEmpresa = hasSTCard
-      ? base.tiposEmpresa
-      : base.tiposEmpresa.filter((t: PlatformStatsTipoEmpresa) => t.codigo !== 'SERVICIO_TECNICO')
-    const recentActivity = hasSTCard
-      ? base.recentActivity
-      : base.recentActivity.filter(
-          (r: PlatformStatsActivity) =>
-            !/SERVICIO_TECNICO|RayegoTech|Servicio Técnico|Electro Servicios|Técnico|Jefe de Servicios/i.test(
-              `${r.title} ${r.subtitle}`,
-            ),
-        )
-    return {
-      ...base,
-      tiposEmpresa,
-      recentActivity,
-    }
-  }, [hasSTCard])
+  const [stats, setStats] = useState<PlatformDashboardResponse | null>(null)
+  const [loadError, setLoadError] = useState(false)
+
+  useEffect(() => {
+    if (!accessToken) return
+    let active = true
+    adminPosService.getPlatformDashboard(accessToken)
+      .then((result) => {
+        if (!active) return
+        setStats(result)
+        setLoadError(false)
+      })
+      .catch(() => {
+        if (active) setLoadError(true)
+      })
+    return () => { active = false }
+  }, [accessToken])
+
+  const filteredPlatformStats: PlatformDashboardResponse = stats ?? {
+    empresasRegistradas: 0,
+    empresasActivas: 0,
+    administradoresRegistrados: 0,
+    tiposEmpresa: [],
+    recentActivity: [],
+  }
+  const displayStat = (value: number) => stats ? value : '\u2014'
   return (
     <>
+      {loadError && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">No se pudieron cargar los datos actuales de plataforma.</p>}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0">
@@ -354,7 +308,7 @@ function PlatformAdminDashboardContent() {
             <Building2 className="h-5 w-5 text-primary" />
           </CardHeader>
           <CardContent>
-            <p className="text-display text-foreground">{filteredPlatformStats.empresasRegistradas}</p>
+            <p className="text-display text-foreground">{displayStat(filteredPlatformStats.empresasRegistradas)}</p>
             <Button
               type="button"
               variant="outline"
@@ -376,9 +330,9 @@ function PlatformAdminDashboardContent() {
             <Shield className="h-5 w-5 text-emerald-600" />
           </CardHeader>
           <CardContent>
-            <p className="text-display text-foreground">{filteredPlatformStats.empresasActivas}</p>
+            <p className="text-display text-foreground">{displayStat(filteredPlatformStats.empresasActivas)}</p>
             <p className="mt-2 text-xs text-muted-foreground">
-              {filteredPlatformStats.empresasActivas === filteredPlatformStats.empresasRegistradas
+              {!stats ? 'Cargando datos.' : filteredPlatformStats.empresasActivas === filteredPlatformStats.empresasRegistradas
                 ? 'Todas las empresas están activas.'
                 : `${filteredPlatformStats.empresasRegistradas - filteredPlatformStats.empresasActivas} inactiva(s).`}
             </p>
@@ -394,7 +348,7 @@ function PlatformAdminDashboardContent() {
             <Users2 className="h-5 w-5 text-indigo-600" />
           </CardHeader>
           <CardContent>
-            <p className="text-display text-foreground">{filteredPlatformStats.administradoresRegistrados}</p>
+            <p className="text-display text-foreground">{displayStat(filteredPlatformStats.administradoresRegistrados)}</p>
             <Button
               type="button"
               variant="outline"
@@ -421,7 +375,7 @@ function PlatformAdminDashboardContent() {
                 <Badge
                   key={tipo.codigo}
                   variant="outline"
-                  style={{ borderColor: tipo.color, color: tipo.color }}
+                  style={{ borderColor: tipo.color ?? '#64748b', color: tipo.color ?? '#64748b' }}
                 >
                   {tipo.nombre} · {tipo.empresasCount}
                 </Badge>
@@ -460,7 +414,7 @@ function PlatformAdminDashboardContent() {
                     <span
                       aria-hidden
                       className="inline-block h-3 w-3 rounded-full"
-                      style={{ backgroundColor: tipo.color }}
+                      style={{ backgroundColor: tipo.color ?? '#64748b' }}
                     />
                     <p className="text-sm font-semibold text-foreground">{tipo.nombre}</p>
                     <Badge variant="outline" className="text-xs">
@@ -504,11 +458,7 @@ function PlatformAdminDashboardContent() {
               </Badge>
             </div>
           ))}
-          <span
-            className="text-xs text-muted-foreground underline-offset-2 hover:underline"
-          >
-            Ver auditoría completa (próximamente)
-          </span>
+          {stats?.recentActivity.length === 0 && <p className="text-sm text-muted-foreground">A&uacute;n no hay movimientos administrativos recientes.</p>}
         </CardContent>
       </Card>
     </>
@@ -530,7 +480,6 @@ type CompanyDashboardContentProps = {
   onNavigateToPurchases: () => void
   onNavigateToUsers: () => void
   onNavigateToReports: () => void
-  onNavigateToCashier: () => void
   onNavigateToActivity: () => void
 }
 
@@ -582,7 +531,6 @@ function CompanyDashboardContent({
   onNavigateToPurchases,
   onNavigateToUsers,
   onNavigateToReports,
-  onNavigateToCashier,
   onNavigateToActivity,
 }: CompanyDashboardContentProps) {
   const activeDrawer = dashboard.cash.activeDrawer
@@ -744,19 +692,6 @@ function CompanyDashboardContent({
           </CardContent>
         </Card>
       </section>
-
-      {dashboard.alerts.cashClosePending ? (
-        <div className="rounded-2xl border border-warning/40 bg-warning/10 p-3 text-sm sm:p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="font-medium text-warning-foreground">
-              Caja pendiente de cierre desde {dashboard.alerts.cashClosePending.openedDateLabel}
-            </p>
-            <Button type="button" size="sm" onClick={onNavigateToCashier}>
-              Ir a Caja
-            </Button>
-          </div>
-        </div>
-      ) : null}
 
       <section className="grid gap-3 grid-cols-1 lg:grid-cols-12">
         <Card className="lg:col-span-6">

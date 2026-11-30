@@ -206,27 +206,62 @@ function genUuid() {
       }
 
       // --- 4c Empresa ---
+            // --- 4c Empresa ---
       let empresaId
       {
-        const row = await tx.$queryRawUnsafe("SELECT id FROM public.empresas WHERE numero_documento=$1;", EMPRESA.numero_documento)
+        const row = await tx.$queryRawUnsafe(
+          "SELECT id FROM public.empresas WHERE numero_documento=$1;",
+          EMPRESA.numero_documento
+        )
+
         if (row && row[0]) {
           empresaId = row[0].id
+
           await tx.$executeRawUnsafe(
             `UPDATE public.empresas SET
-              tipo_empresa_id=$1::uuid, razon_social=$2, nombre_comercial=$3,
-              tipo_documento=$4, email=$5, direccion=$6, ubigeo=$7,
-              activo=true, deleted_at=NULL, updated_at=NOW()
+              tipo_empresa_id=$1::uuid,
+              razon_social=$2,
+              nombre_comercial=$3,
+              tipo_documento=$4::"TipoDocumentoIdentidad",
+              email=$5,
+              direccion=$6,
+              ubigeo=$7,
+              activo=true,
+              deleted_at=NULL,
+              updated_at=NOW()
              WHERE id=$8::uuid;`,
-            tipoEmp, EMPRESA.razon_social, EMPRESA.nombre_comercial, EMPRESA.tipo_documento,
-            EMPRESA.email, EMPRESA.direccion, EMPRESA.ubigeo, empresaId
+            tipoEmp,
+            EMPRESA.razon_social,
+            EMPRESA.nombre_comercial,
+            EMPRESA.tipo_documento,
+            EMPRESA.email,
+            EMPRESA.direccion,
+            EMPRESA.ubigeo,
+            empresaId
           )
         } else {
           empresaId = genUuid()
+
           await tx.$executeRawUnsafe(
-            `INSERT INTO public.empresas (id, tipo_empresa_id, razon_social, nombre_comercial, tipo_documento, numero_documento, email, direccion, ubigeo, activo, created_at, updated_at)
-             VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, true, NOW(), NOW());`,
-            empresaId, tipoEmp, EMPRESA.razon_social, EMPRESA.nombre_comercial, EMPRESA.tipo_documento,
-            EMPRESA.numero_documento, EMPRESA.email, EMPRESA.direccion, EMPRESA.ubigeo
+            `INSERT INTO public.empresas (
+              id, tipo_empresa_id, razon_social, nombre_comercial,
+              tipo_documento, numero_documento, email, direccion,
+              ubigeo, activo, created_at, updated_at
+            )
+            VALUES (
+              $1::uuid, $2::uuid, $3, $4,
+              $5::"TipoDocumentoIdentidad", $6, $7, $8, $9,
+              true, NOW(), NOW()
+            );`,
+            empresaId,
+            tipoEmp,
+            EMPRESA.razon_social,
+            EMPRESA.nombre_comercial,
+            EMPRESA.tipo_documento,
+            EMPRESA.numero_documento,
+            EMPRESA.email,
+            EMPRESA.direccion,
+            EMPRESA.ubigeo
           )
         }
       }
@@ -328,7 +363,7 @@ function genUuid() {
           await tx.$executeRawUnsafe(
             `UPDATE public.usuarios SET
               username='admin', email='admin@rayego.pe', password_hash=$1,
-              nombres=$2, apellidos=$3, tipo_documento=$4, numero_documento=$5,
+              nombres=$2, apellidos=$3, tipo_documento=$4::"TipoDocumentoIdentidad", numero_documento=$5,
               empresa_id=$6::uuid, sucursal_id=$7::uuid,
               activo=true, deleted_at=NULL, updated_at=NOW()
              WHERE id=$8::uuid;`,
@@ -340,7 +375,7 @@ function genUuid() {
           u1Id = genUuid()
           await tx.$executeRawUnsafe(
             `INSERT INTO public.usuarios (id, username, email, password_hash, nombres, apellidos, tipo_documento, numero_documento, empresa_id, sucursal_id, activo, created_at, updated_at)
-             VALUES ($1::uuid, 'admin', 'admin@rayego.pe', $2, $3, $4, $5, $6, $7::uuid, $8::uuid, true, NOW(), NOW());`,
+            VALUES ($1::uuid, 'admin', 'admin@rayego.pe', $2, $3, $4, $5::"TipoDocumentoIdentidad", $6, $7::uuid, $8::uuid, true, NOW(), NOW());`,
             u1Id, passwordHash, USUARIO_ADMIN_EMPRESA.nombres, USUARIO_ADMIN_EMPRESA.apellidos,
             USUARIO_ADMIN_EMPRESA.tipo_documento, USUARIO_ADMIN_EMPRESA.numero_documento,
             empresaId, sucursalId
@@ -380,33 +415,83 @@ function genUuid() {
       }
 
       // --- 4g Usuario ADMIN POS PLATAFORMA (SIN empresaId, SIN sucursalId) ---
-      let u2Id
-      {
-        const row = await tx.$queryRawUnsafe(
-          "SELECT id FROM public.usuarios WHERE LOWER(COALESCE(username,''))='admin.pos' OR LOWER(COALESCE(email,''))='admin.pos@rayego.pe' LIMIT 1;"
-        )
-        if (row && row[0]) {
-          u2Id = row[0].id
-          await tx.$executeRawUnsafe(
-            `UPDATE public.usuarios SET
-              username='admin.pos', email='admin.pos@rayego.pe', password_hash=$1,
-              nombres=$2, apellidos=$3, tipo_documento=$4, numero_documento=$5,
-              empresa_id=NULL, sucursal_id=NULL,
-              activo=true, deleted_at=NULL, updated_at=NOW()
-             WHERE id=$6::uuid;`,
-            passwordHash, USUARIO_ADMIN_POS.nombres, USUARIO_ADMIN_POS.apellidos,
-            USUARIO_ADMIN_POS.tipo_documento, USUARIO_ADMIN_POS.numero_documento, u2Id
-          )
-        } else {
-          u2Id = genUuid()
-          await tx.$executeRawUnsafe(
-            `INSERT INTO public.usuarios (id, username, email, password_hash, nombres, apellidos, tipo_documento, numero_documento, empresa_id, sucursal_id, activo, created_at, updated_at)
-             VALUES ($1::uuid, 'admin.pos', 'admin.pos@rayego.pe', $2, $3, $4, $5, $6, NULL, NULL, true, NOW(), NOW());`,
-            u2Id, passwordHash, USUARIO_ADMIN_POS.nombres, USUARIO_ADMIN_POS.apellidos,
-            USUARIO_ADMIN_POS.tipo_documento, USUARIO_ADMIN_POS.numero_documento
-          )
-        }
-      }
+      // --- 4g Usuario ADMIN POS PLATAFORMA ---
+let u2Id
+{
+  const row = await tx.$queryRawUnsafe(
+    "SELECT id FROM public.usuarios WHERE LOWER(COALESCE(username,''))='admin.pos' OR LOWER(COALESCE(email,''))='admin.pos@rayego.pe' LIMIT 1;"
+  )
+
+  if (row && row[0]) {
+    u2Id = row[0].id
+
+    await tx.$executeRawUnsafe(
+      `UPDATE public.usuarios SET
+        username='admin.pos',
+        email='admin.pos@rayego.pe',
+        password_hash=$1,
+        nombres=$2,
+        apellidos=$3,
+        tipo_documento=$4::"TipoDocumentoIdentidad",
+        numero_documento=$5,
+        empresa_id=$7::uuid,
+        sucursal_id=NULL,
+        activo=true,
+        deleted_at=NULL,
+        updated_at=NOW()
+       WHERE id=$6::uuid;`,
+      passwordHash,
+      USUARIO_ADMIN_POS.nombres,
+      USUARIO_ADMIN_POS.apellidos,
+      USUARIO_ADMIN_POS.tipo_documento,
+      USUARIO_ADMIN_POS.numero_documento,
+      u2Id,
+      empresaId
+    )
+  } else {
+    u2Id = genUuid()
+
+    await tx.$executeRawUnsafe(
+      `INSERT INTO public.usuarios (
+        id,
+        username,
+        email,
+        password_hash,
+        nombres,
+        apellidos,
+        tipo_documento,
+        numero_documento,
+        empresa_id,
+        sucursal_id,
+        activo,
+        created_at,
+        updated_at
+      )
+      VALUES (
+        $1::uuid,
+        'admin.pos',
+        'admin.pos@rayego.pe',
+        $2,
+        $3,
+        $4,
+        $5::"TipoDocumentoIdentidad",
+        $6,
+        $7::uuid,
+        NULL,
+        true,
+        NOW(),
+        NOW()
+      );`,
+      u2Id,
+      passwordHash,
+      USUARIO_ADMIN_POS.nombres,
+      USUARIO_ADMIN_POS.apellidos,
+      USUARIO_ADMIN_POS.tipo_documento,
+      USUARIO_ADMIN_POS.numero_documento,
+      empresaId
+    )
+  }
+}
       // UsuarioRol: U2 + ADMIN_POS global (SIN usuario_sucursal)
       {
         const row = await tx.$queryRawUnsafe(

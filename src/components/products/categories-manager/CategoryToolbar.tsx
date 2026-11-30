@@ -13,7 +13,7 @@ export type CategoryToolbarProps = {
   selected: CategoryRecord | null
   disabled?: boolean
   onCreate: () => void
-  onImport: () => void
+  onImport?: () => void
   onEdit: () => void
   onDuplicate: () => void
   onToggleActive: () => void
@@ -40,7 +40,7 @@ export function CategoryToolbar({
           <Plus className="h-4 w-4" />
           Nueva categoría
         </Button>
-        <Button
+        {onImport ? (<Button
           type="button"
           variant="outline"
           onClick={onImport}
@@ -49,7 +49,7 @@ export function CategoryToolbar({
         >
           <Upload className="h-4 w-4" />
           Importar Excel / CSV
-        </Button>
+        </Button>) : null}
       </div>
 
       <DropdownMenu>

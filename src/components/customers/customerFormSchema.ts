@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { CreateCustomerPayload } from '@/types/customers'
+import { getSupplierDocumentError, isSupplierDocumentAllowed } from '@shared/supplierIdentity'
 
 const optionalEmailSchema = z
   .string()
@@ -29,6 +30,12 @@ export const customerFormSchema = z
     activo: z.boolean(),
   })
   .superRefine((values, ctx) => {
+    const documentError = !isSupplierDocumentAllowed(values.tipoPersona, values.tipoDocumento)
+      ? 'Selecciona RUC para una persona jurídica.'
+      : getSupplierDocumentError(values.tipoDocumento, values.numeroDocumento)
+    if (documentError) {
+      ctx.addIssue({ code: 'custom', message: documentError, path: ['numeroDocumento'] })
+    }
     if (values.tipoPersona === 'JURIDICA') {
       if (!values.razonSocial?.trim()) {
         ctx.addIssue({

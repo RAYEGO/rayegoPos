@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client'
+import { AfectacionIgv, Prisma } from '@prisma/client'
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
@@ -10,9 +10,8 @@ function createHttpError(statusCode: number, message: string) {
   return error
 }
 
-function assertAdmin(request: FastifyRequest) {
-  const roles = request.auth?.roles ?? []
-  if (!roles.includes('ADMIN')) {
+function assertAdmin(roles: readonly string[]) {
+  if (!roles.some((role) => ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role))) {
     throw createHttpError(403, 'No tienes permisos para acceder a esta sección.')
   }
 }
@@ -40,6 +39,7 @@ export type CompanyProfile = {
   telefono: string | null
   email: string | null
   moneda: string
+  afectacionIgvVentasPorDefecto: AfectacionIgv
   igvPorDefecto: number
   activo: boolean
   createdAt: string
@@ -57,6 +57,7 @@ function mapCompany(company: {
   telefono: string | null
   email: string | null
   monedaBase: string
+  afectacionIgvVentasPorDefecto?: AfectacionIgv
   igvPorDefecto: Prisma.Decimal | number
   activo: boolean
   createdAt: Date
@@ -73,6 +74,7 @@ function mapCompany(company: {
     telefono: company.telefono,
     email: company.email,
     moneda: company.monedaBase,
+    afectacionIgvVentasPorDefecto: company.afectacionIgvVentasPorDefecto ?? AfectacionIgv.GRAVADO,
     igvPorDefecto: decimalToNumber(company.igvPorDefecto),
     activo: company.activo,
     createdAt: company.createdAt.toISOString(),
@@ -81,8 +83,8 @@ function mapCompany(company: {
 }
 
 export async function getCompanyProfile(request: FastifyRequest) {
-  assertAdmin(request)
-  requirePermission(request, 'configuracion.read')
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
   const { companyId } = await requireBranchAuthContext(request)
 
   const company = await prisma.empresa.findFirst({
@@ -101,6 +103,7 @@ export async function getCompanyProfile(request: FastifyRequest) {
       telefono: true,
       email: true,
       monedaBase: true,
+      afectacionIgvVentasPorDefecto: true,
       igvPorDefecto: true,
       activo: true,
       createdAt: true,
@@ -115,6 +118,43 @@ export async function getCompanyProfile(request: FastifyRequest) {
   return { company: mapCompany(company) }
 }
 
+export async function getCompanyPlanUsage(request: FastifyRequest) {
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
+  const { companyId } = await requireBranchAuthContext(request)
+  const company = await prisma.empresa.findFirst({
+    where: { id: companyId, deletedAt: null },
+    select: {
+      id: true,
+      razonSocial: true,
+      nombreComercial: true,
+      planSuscripcion: { select: { nombre: true, precioMensual: true, maxSucursales: true, maxUsuarios: true, maxCajas: true, precioSucursalAdicional: true } },
+    },
+  })
+  if (!company) throw createHttpError(404, 'La empresa no está disponible.')
+  const [sucursales, usuarios, cajas] = await Promise.all([
+    prisma.sucursal.count({ where: { empresaId: companyId, activo: true, deletedAt: null } }),
+    prisma.usuario.count({ where: { empresaId: companyId, activo: true, deletedAt: null, archivedAt: null } }),
+    prisma.caja.count({ where: { sucursal: { empresaId: companyId, deletedAt: null }, estado: 'ACTIVA', deletedAt: null } }),
+  ])
+  const supportContact = await prisma.configuracionPlataforma.findUnique({ where: { clave: 'support.whatsapp' }, select: { valor: true } })
+  const plan = company.planSuscripcion
+  return {
+    empresaId: company.id,
+    empresa: company.nombreComercial || company.razonSocial,
+    plan: plan ? {
+      nombre: plan.nombre,
+      precioMensual: decimalToNumber(plan.precioMensual),
+      maxSucursales: plan.maxSucursales,
+      maxUsuarios: plan.maxUsuarios,
+      maxCajas: plan.maxCajas,
+      precioSucursalAdicional: decimalToNumber(plan.precioSucursalAdicional),
+    } : null,
+    uso: { sucursales, usuarios, cajas },
+    supportWhatsApp: supportContact?.valor ?? '',
+  }
+}
+
 export type UpdateCompanyProfilePayload = {
   logoUrl?: string | null
   razonSocial: string
@@ -124,16 +164,16 @@ export type UpdateCompanyProfilePayload = {
   telefono?: string | null
   email?: string | null
   moneda: string
+  afectacionIgvVentasPorDefecto: AfectacionIgv
   igvPorDefecto: number
-  activo: boolean
 }
 
 export async function updateCompanyProfile(
   payload: UpdateCompanyProfilePayload,
   request: FastifyRequest,
 ) {
-  assertAdmin(request)
-  requirePermission(request, 'configuracion.read')
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
   const { companyId, userId } = await requireBranchAuthContext(request)
 
   const existing = await prisma.empresa.findFirst({
@@ -163,8 +203,8 @@ export async function updateCompanyProfile(
       telefono: toNullableTrimmed(payload.telefono),
       email: toNullableTrimmed(payload.email),
       monedaBase: payload.moneda.trim().toUpperCase(),
+      afectacionIgvVentasPorDefecto: payload.afectacionIgvVentasPorDefecto,
       igvPorDefecto: new Prisma.Decimal(payload.igvPorDefecto.toFixed(4)),
-      activo: payload.activo,
       updatedById: userId,
     },
     select: {
@@ -178,70 +218,7 @@ export async function updateCompanyProfile(
       telefono: true,
       email: true,
       monedaBase: true,
-      igvPorDefecto: true,
-      activo: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  })
-
-  return { company: mapCompany(updated) }
-}
-
-export type UpdateCompanyOperationModePayload = {
-  operationMode: 'PRODUCCION'
-}
-
-export async function updateCompanyOperationMode(
-  payload: UpdateCompanyOperationModePayload,
-  request: FastifyRequest,
-) {
-  assertAdmin(request)
-  requirePermission(request, 'configuracion.read')
-  const { companyId, userId } = await requireBranchAuthContext(request)
-
-  const existing = await prisma.empresa.findFirst({
-    where: {
-      id: companyId,
-      deletedAt: null,
-    },
-    select: {
-      id: true,
-      modoOperacion: true,
-    },
-  })
-
-  if (!existing) {
-    throw createHttpError(404, 'La empresa no está disponible.')
-  }
-
-  if (existing.modoOperacion === 'PRODUCCION') {
-    throw createHttpError(409, 'La empresa ya se encuentra en modo PRODUCCIÓN.')
-  }
-
-  if (payload.operationMode !== 'PRODUCCION') {
-    throw createHttpError(400, 'El modo de operación indicado no es válido.')
-  }
-
-  const updated = await prisma.empresa.update({
-    where: {
-      id: companyId,
-    },
-    data: {
-      modoOperacion: 'PRODUCCION',
-      updatedById: userId,
-    },
-    select: {
-      id: true,
-      logoUrl: true,
-      modoOperacion: true,
-      razonSocial: true,
-      nombreComercial: true,
-      numeroDocumento: true,
-      direccion: true,
-      telefono: true,
-      email: true,
-      monedaBase: true,
+      afectacionIgvVentasPorDefecto: true,
       igvPorDefecto: true,
       activo: true,
       createdAt: true,
@@ -338,8 +315,8 @@ function extractR2ObjectKey(logoUrl: string, publicBaseUrl: string) {
 }
 
 export async function uploadCompanyLogo(payload: UploadCompanyLogoPayload, request: FastifyRequest) {
-  assertAdmin(request)
-  requirePermission(request, 'configuracion.read')
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
   const { companyId, userId } = await requireBranchAuthContext(request)
   const r2Config = getR2Config()
   const client = getR2Client(r2Config)
@@ -440,6 +417,7 @@ export async function uploadCompanyLogo(payload: UploadCompanyLogoPayload, reque
         telefono: true,
         email: true,
         monedaBase: true,
+        afectacionIgvVentasPorDefecto: true,
         igvPorDefecto: true,
         activo: true,
         createdAt: true,
@@ -480,8 +458,8 @@ export async function uploadCompanyLogo(payload: UploadCompanyLogoPayload, reque
 }
 
 export async function deleteCompanyLogo(request: FastifyRequest) {
-  assertAdmin(request)
-  requirePermission(request, 'configuracion.read')
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
   const { companyId, userId } = await requireBranchAuthContext(request)
   const r2Config = getR2Config()
   const client = getR2Client(r2Config)
@@ -520,6 +498,7 @@ export async function deleteCompanyLogo(request: FastifyRequest) {
       telefono: true,
       email: true,
       monedaBase: true,
+      afectacionIgvVentasPorDefecto: true,
       igvPorDefecto: true,
       activo: true,
       createdAt: true,

@@ -8,6 +8,9 @@ import {
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
+import { canViewCompanyInventory } from '../../shared/inventoryAccess.js'
+import { resolveInventoryScope } from './inventoryScope.js'
+import { getDateKeyInTimeZone } from '../../lib/timeZoneDate.js'
 import {
   buildPackagingSnapshot,
   convertQuantityToBaseUnits,
@@ -180,7 +183,8 @@ async function ensureMovementReason(
   })
 }
 
-async function getLotForOperation(tx: InventoryTransaction, lotId: string) {
+async function getLotForOperation(tx: InventoryTransaction, lotId: string, lock = false) {
+  if (lock) await tx.$queryRaw(Prisma.sql`SELECT id FROM lotes WHERE id = ${lotId}::uuid FOR UPDATE`)
   const lot = await tx.lote.findFirst({
     where: {
       id: lotId,
@@ -191,6 +195,7 @@ async function getLotForOperation(tx: InventoryTransaction, lotId: string) {
         select: {
           id: true,
           nombre: true,
+          empresaId: true,
         },
       },
       producto: {
@@ -358,14 +363,11 @@ export async function getInventoryDashboard(
   request: FastifyRequest,
 ) {
   const search = filters.search?.trim()
-  const { branchId, companyId } = await requireBranchAuthContext(request)
-
-  if (filters.branchId && filters.branchId !== branchId) {
-    throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
-  }
+  const { branchId, companyId, canConsolidate } = await resolveInventoryScope(request, filters.branchId)
 
   const lotWhere: Prisma.LoteWhereInput = {
     deletedAt: null,
+    sucursal: { empresaId: companyId, deletedAt: null },
     ...(filters.status ? { estado: filters.status } : {}),
     sucursalId: branchId,
     ...(filters.productId ? { productoId: filters.productId } : {}),
@@ -409,6 +411,7 @@ export async function getInventoryDashboard(
 
   const movementWhere: Prisma.MovimientoInventarioWhereInput = {
     deletedAt: null,
+    sucursal: { empresaId: companyId, deletedAt: null },
     sucursalId: branchId,
     ...(filters.productId ? { productoId: filters.productId } : {}),
     ...(search
@@ -448,6 +451,7 @@ export async function getInventoryDashboard(
           deletedAt: null,
           activo: true,
           empresaId: companyId,
+          ...(canConsolidate ? {} : { id: branchId }),
         },
         orderBy: {
           nombre: 'asc',
@@ -466,6 +470,7 @@ export async function getInventoryDashboard(
           id: true,
           nombre: true,
           sku: true,
+          usoServicioTecnico: true,
           compraPresentacionId: true,
           unidadMedida: {
             select: {
@@ -515,6 +520,7 @@ export async function getInventoryDashboard(
         where: {
           deletedAt: null,
           sucursalId: branchId,
+          sucursal: { empresaId: companyId },
         },
         select: {
           sucursalId: true,
@@ -536,6 +542,7 @@ export async function getInventoryDashboard(
               id: true,
               nombre: true,
               sku: true,
+              usoServicioTecnico: true,
               unidadMedida: {
                 select: {
                   simbolo: true,
@@ -596,6 +603,7 @@ export async function getInventoryDashboard(
       id: lot.id,
       productId: lot.productoId,
       productName: lot.producto.nombre,
+      productoUsoServicioTecnico: lot.producto.usoServicioTecnico,
       sku: lot.producto.sku,
       unitSymbol: lot.producto.unidadMedida.simbolo,
       branchId: lot.sucursalId,
@@ -668,15 +676,13 @@ export async function getInventoryDashboard(
     .filter(
       (lot) =>
         lot.availableUnits > 0 &&
+        (!lot.expiryDate || lot.expiryDate >= getDateKeyInTimeZone(new Date())) &&
         lot.status !== EstadoLote.VENCIDO &&
         lot.status !== EstadoLote.BLOQUEADO,
     )
     .sort((left, right) => {
-      if (left.expiryDate && right.expiryDate) {
-        return left.expiryDate.localeCompare(right.expiryDate)
-      }
-
-      return left.receivedAt?.localeCompare(right.receivedAt ?? '') ?? 0
+      return (left.expiryDate ?? '9999-12-31').localeCompare(right.expiryDate ?? '9999-12-31') ||
+        (left.receivedAt ?? '').localeCompare(right.receivedAt ?? '') || left.id.localeCompare(right.id)
     })
     .slice(0, 5)
 
@@ -727,6 +733,7 @@ export async function getInventoryDashboard(
   })
 
   return {
+    scope: { canConsolidate, branchId: branchId ?? null },
     summary: {
       totalAvailableUnits: Number(
         mappedLots.reduce((sum, lot) => sum + lot.availableUnits, 0).toFixed(2),
@@ -755,6 +762,7 @@ export async function getInventoryDashboard(
         id: product.id,
         name: product.nombre,
         sku: product.sku,
+        usoServicioTecnico: product.usoServicioTecnico,
         unitSymbol: product.unidadMedida.simbolo,
         packaging: buildPackagingSnapshot({
           presentations: product.presentacionesEmpaque ?? [],
@@ -1117,7 +1125,10 @@ export async function adjustInventoryLot(
   request: FastifyRequest,
 ) {
   await requirePermission(request, 'inventario.manage')
-  const { userId, branchId } = await requireBranchAuthContext(request)
+  const { userId, branchId, companyId, roles } = await requireBranchAuthContext(request)
+  const reason = payload.observaciones?.trim() ?? ''
+  if (reason.length < 3 || reason.length > 255) throw createHttpError(400, 'Explica el motivo del ajuste (entre 3 y 255 caracteres).')
+  payload = { ...payload, observaciones: reason }
   const requestedQuantity = Number(payload.quantity)
 
   if (
@@ -1138,8 +1149,8 @@ export async function adjustInventoryLot(
 
   const lotId = await prisma.$transaction(
     async (tx) => {
-      const lot = await getLotForOperation(tx, payload.lotId)
-      if (lot.sucursalId !== branchId) {
+      const lot = await getLotForOperation(tx, payload.lotId, true)
+      if (lot.sucursal.empresaId !== companyId || (!canViewCompanyInventory(roles) && lot.sucursalId !== branchId)) {
         throw createHttpError(
           403,
           'No tienes permisos para ajustar lotes de otra sucursal.',
@@ -1382,7 +1393,8 @@ export async function transferInventoryLot(
   payload: TransferInventoryLotPayload,
   request: FastifyRequest,
 ) {
-  const { userId, branchId } = await requireBranchAuthContext(request)
+  await requirePermission(request, 'inventario.manage')
+  const { userId, branchId, companyId, roles } = await requireBranchAuthContext(request)
   const requestedQuantity = Number(payload.quantity)
 
   if (
@@ -1395,12 +1407,15 @@ export async function transferInventoryLot(
 
   const sourceLotId = await prisma.$transaction(
     async (tx) => {
-      const sourceLot = await getLotForOperation(tx, payload.lotId)
-    if (sourceLot.sucursalId !== branchId) {
+      const sourceLot = await getLotForOperation(tx, payload.lotId, true)
+    if (sourceLot.sucursal.empresaId !== companyId || (!canViewCompanyInventory(roles) && sourceLot.sucursalId !== branchId)) {
       throw createHttpError(
         403,
         'No tienes permisos para transferir lotes de otra sucursal.',
       )
+    }
+    if (sourceLot.estado !== EstadoLote.ACTIVO || sourceLot.fechaVencimiento.toISOString().slice(0, 10) < getDateKeyInTimeZone(new Date())) {
+      throw createHttpError(400, 'Solo puedes transferir stock de lotes activos y no vencidos.')
     }
     const sourceAvailable = decimalToNumber(sourceLot.stockDisponible)
 
@@ -1440,6 +1455,7 @@ export async function transferInventoryLot(
     const destinationBranch = await tx.sucursal.findFirst({
       where: {
         id: payload.destinationBranchId,
+        empresaId: companyId,
         deletedAt: null,
         activo: true,
       },

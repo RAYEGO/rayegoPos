@@ -3,6 +3,7 @@ import { hash } from 'bcryptjs'
 import type { FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { prisma } from '../../lib/prisma.js'
+import { assertPlanCapacity } from '../admin-pos/plan-capacity.js'
 import { applyCompanyScope, getAuthContext, requirePermission } from '../../lib/auth.js'
 import type { AuthRole, AuthPermission } from '../auth/auth.types.js'
 import { getRoleLabel, rolePermissions } from '../auth/auth.permissions.js'
@@ -152,8 +153,10 @@ export type UsersListUserRecord = {
   primaryRole: AuthRole
   roles: AuthRole[]
   branchIds: string[]
-  status: 'ACTIVO' | 'BLOQUEADO' | 'INVITADO'
+  status: 'ACTIVO' | 'INACTIVO' | 'ARCHIVADO' | 'INVITADO'
   lastAccessAt: string
+  daysWithoutAccess: number
+  archivedAt: string | null
   mustChangePassword: boolean
   mfaEnabled: boolean
   empresaId: string | null
@@ -268,6 +271,8 @@ function toUserRecord(
     username: string
     activo: boolean
     ultimoAccesoAt: Date | null
+    createdAt: Date
+    archivedAt: Date | null
     empresaId: string | null
     empresa: { nombreComercial: string | null; razonSocial: string } | null
     usuariosRoles: { rol: { codigo: string } }[]
@@ -290,7 +295,7 @@ function toUserRecord(
     primaryRole,
     roles: roles.length > 0 ? roles : [primaryRole],
     branchIds: raw.usuarioSucursales.map((us) => us.sucursalId),
-    status: raw.activo ? 'ACTIVO' : 'BLOQUEADO',
+    status: raw.archivedAt ? 'ARCHIVADO' : raw.activo ? 'ACTIVO' : 'INACTIVO',
     lastAccessAt: raw.ultimoAccesoAt
       ? new Date(raw.ultimoAccesoAt).toLocaleString('es-PE', {
           year: 'numeric',
@@ -300,6 +305,11 @@ function toUserRecord(
           minute: '2-digit',
         })
       : 'Pendiente',
+    daysWithoutAccess: Math.max(
+      0,
+      Math.floor((Date.now() - (raw.ultimoAccesoAt ?? raw.createdAt).getTime()) / 86_400_000),
+    ),
+    archivedAt: raw.archivedAt?.toISOString() ?? null,
     mustChangePassword: false,
     mfaEnabled: false,
     empresaId: raw.empresaId,
@@ -309,21 +319,27 @@ function toUserRecord(
 
 export async function listUsersForCompany(
   request: FastifyRequest,
+  includeArchived = false,
 ): Promise<UsersListUserRecord[]> {
   const authCtx = await getAuthContext(request)
   requirePermission(request, 'usuarios.read')
 
-  const baseWhere: Prisma.UsuarioWhereInput = { deletedAt: null }
+  const baseWhere: Prisma.UsuarioWhereInput = {
+    deletedAt: null,
+    archivedAt: includeArchived ? { not: null } : null,
+  }
   const where = applyCompanyScope<Prisma.UsuarioWhereInput>(authCtx, baseWhere, 'empresaId')
   if (!authCtx.isPlatformAdmin) {
     // Contexto empresa: en el listado no mostramos ADMIN_POS (pertenecen a plataforma)
     ;(where as Prisma.UsuarioWhereInput).NOT = {
       usuariosRoles: {
         some: {
-          activo: true,
-          deletedAt: null,
           rol: { codigo: 'ADMIN_POS' },
-          OR: [{ fechaFin: null }, { fechaFin: { gte: new Date() } }],
+          ...(includeArchived ? {} : {
+            activo: true,
+            deletedAt: null,
+            OR: [{ fechaFin: null }, { fechaFin: { gte: new Date() } }],
+          }),
         },
       },
     }
@@ -342,23 +358,24 @@ export async function listUsersForCompany(
       username: true,
       activo: true,
       ultimoAccesoAt: true,
+      createdAt: true,
+      archivedAt: true,
       empresaId: true,
       empresa: { select: { nombreComercial: true, razonSocial: true } },
       usuariosRoles: {
-        where: {
-          activo: true,
-          deletedAt: null,
-          OR: [{ fechaFin: null }, { fechaFin: { gte: now } }],
-        },
+        ...(includeArchived ? {} : {
+          where: {
+            activo: true,
+            deletedAt: null,
+            OR: [{ fechaFin: null }, { fechaFin: { gte: now } }],
+          },
+        }),
         select: {
           rol: { select: { codigo: true } },
         },
       },
       usuarioSucursales: {
-        where: {
-          activo: true,
-          deletedAt: null,
-        },
+        ...(includeArchived ? {} : { where: { activo: true, deletedAt: null } }),
         select: {
           sucursalId: true,
         },
@@ -387,6 +404,8 @@ export async function createUser(
   if (!isPlatform && !companyId) {
     throw createHttpError(409, 'Esta operación requiere una empresa activa en la sesión.')
   }
+
+  if (companyId) await assertPlanCapacity(companyId, 'usuarios')
 
   const requiresBranches = payload.role !== 'ADMIN_POS'
 
@@ -487,6 +506,8 @@ export async function createUser(
       username: true,
       activo: true,
       ultimoAccesoAt: true,
+      createdAt: true,
+      archivedAt: true,
       empresaId: true,
       empresa: {
         select: { nombreComercial: true, razonSocial: true },
@@ -532,9 +553,10 @@ export async function updateUser(
     throw createHttpError(409, 'Esta operación requiere una empresa activa en la sesión.')
   }
 
-  const userWhere: { id: string; empresaId?: string; deletedAt: null } = {
+  const userWhere: Prisma.UsuarioWhereInput = {
     id: userId,
     deletedAt: null,
+    archivedAt: null,
   }
   if (companyId) {
     userWhere.empresaId = companyId
@@ -544,6 +566,7 @@ export async function updateUser(
     where: userWhere,
     select: {
       id: true,
+      activo: true,
       username: true,
       email: true,
       empresaId: true,
@@ -562,6 +585,11 @@ export async function updateUser(
     throw createHttpError(404, 'Usuario no encontrado.')
   }
 
+  const effectiveCompanyId = companyId ?? existing.empresaId
+  if (payload.isActive && !existing.activo && effectiveCompanyId) {
+    await assertPlanCapacity(effectiveCompanyId, 'usuarios')
+  }
+
   const currentPrimaryRoleCodigo = (existing.usuariosRoles[0]?.rol?.codigo as AuthRole) ?? 'CAJERO'
 
   if (currentPrimaryRoleCodigo === 'ADMIN_POS' && payload.role !== 'ADMIN_POS' && !isPlatform) {
@@ -578,7 +606,6 @@ export async function updateUser(
   const branchIdsForValidation = Array.isArray(payload.branchIds) ? payload.branchIds : []
   let validatedBranchIds: string[] = []
   if (requiresBranches) {
-    const effectiveCompanyId = companyId ?? existing.empresaId
     if (!effectiveCompanyId) {
       throw createHttpError(400, 'Este rol requiere asignar sucursales a una empresa.')
     }
@@ -711,7 +738,7 @@ export async function updateUser(
   })
 
   const updated = await prisma.usuario.findFirstOrThrow({
-    where: { id: userId, deletedAt: null },
+    where: { id: userId, deletedAt: null, archivedAt: null },
     select: {
       id: true,
       nombres: true,
@@ -722,6 +749,8 @@ export async function updateUser(
       username: true,
       activo: true,
       ultimoAccesoAt: true,
+      createdAt: true,
+      archivedAt: true,
       empresaId: true,
       empresa: {
         select: { nombreComercial: true, razonSocial: true },
@@ -764,6 +793,12 @@ export type RemoveUserResult =
     }
   | {
       kind: 'DEACTIVATED'
+      id: string
+      username: string
+      message: string
+    }
+  | {
+      kind: 'ARCHIVED'
       id: string
       username: string
       message: string
@@ -859,7 +894,6 @@ export async function removeOrDeactivateUser(
       where: { usuarioId: userId, deletedAt: null },
       data: {
         activo: false,
-        deletedAt: new Date(),
         updatedById: currentUserId,
       },
     })
@@ -867,7 +901,6 @@ export async function removeOrDeactivateUser(
       where: { usuarioId: userId, deletedAt: null },
       data: {
         activo: false,
-        deletedAt: new Date(),
         updatedById: currentUserId,
       },
     })
@@ -877,6 +910,7 @@ export async function removeOrDeactivateUser(
         where: { id: userId },
         data: {
           activo: false,
+          archivedAt: new Date(),
           updatedById: currentUserId,
         },
       })
@@ -899,16 +933,16 @@ export async function removeOrDeactivateUser(
     table: 'usuarios',
     recordId: userId,
     previousValue: { username: target.username, hasHistoricalDependencies },
-    nextValue: { action: hasHistoricalDependencies ? 'DEACTIVATED' : 'DELETED_SOFT' },
+    nextValue: { action: hasHistoricalDependencies ? 'ARCHIVED' : 'DELETED_SOFT' },
   })
 
   if (hasHistoricalDependencies) {
     return {
-      kind: 'DEACTIVATED',
+      kind: 'ARCHIVED',
       id: target.id,
       username: target.username,
       message:
-        'Este usuario tiene registros históricos y fue desactivado en lugar de eliminado. Seguirá apareciendo en reportes históricos.',
+        'Usuario archivado: su acceso está desactivado y sus operaciones históricas se conservan.',
     }
   }
   return {

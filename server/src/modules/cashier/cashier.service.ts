@@ -1,6 +1,8 @@
 import {
   CodigoFormaPago,
   EstadoAperturaCaja,
+  EstadoCaja,
+  EstadoTurnoCaja,
   EstadoVenta,
   OperacionCaja,
   Prisma,
@@ -8,14 +10,34 @@ import {
 } from '@prisma/client'
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
+import { assertPlanCapacity } from '../admin-pos/plan-capacity.js'
+import { cashRegisterAdministrationAccess } from '../../shared/cashRegisterAdministration.js'
+import { transferCashDrawerFunds, runFundsTransaction } from '../funds/funds.service.js'
 import {
+  getAuthContext,
   requireBranchAuthContext,
   requireCanAdminCajasEstructuralmente,
   requireCanCloseCashDrawer,
+  requireCanManageCashRegisters,
   requirePermission,
 } from '../../lib/auth.js'
-import { formatDateInTimeZone, isSameDateInTimeZone } from '../../lib/timeZoneDate.js'
+import {
+  isCashRegisterAvailableForOpening,
+  isDuplicateCashRegisterCode,
+  nextCashRegisterCode,
+  resolveCashRegisterStatusChange,
+  resolveOpeningCashRegisterSelection,
+  validateCashRegisterInput,
+} from '../../lib/cashRegisterRules.js'
+import { resolveCashMovementTurnRequirement, resolveOpeningInitialTurnDecision } from '../../lib/cashFlowRules.js'
+import { isSameDateInTimeZone } from '../../lib/timeZoneDate.js'
 import { classifyPaymentMethod } from '../../shared/payment-catalog.js'
+import { isCashOpeningVisibleToUser } from '../../shared/cashDrawerAccess.js'
+import {
+  assertNoActiveCashTurnForUser,
+  resolveTurnoCajaIdForMovement,
+  runSerializableTx,
+} from './turnos.service.js'
 
 const cashDrawerInclude = {
   caja: {
@@ -45,9 +67,10 @@ type CashierDashboardFilters = {
   branchId?: string
 }
 
-function createHttpError(statusCode: number, message: string) {
-  const error = new Error(message) as Error & { statusCode: number }
+function createHttpError(statusCode: number, message: string, code?: string) {
+  const error = new Error(message) as Error & { statusCode: number; code?: string }
   error.statusCode = statusCode
+  if (code) error.code = code
   return error
 }
 
@@ -72,46 +95,93 @@ function formatFullName(user: { nombres: string; apellidos: string | null }) {
   return `${user.nombres} ${user.apellidos ?? ''}`.trim()
 }
 
-async function ensureOpeningClosePendingState(params: {
-  opening: { id: string; fechaApertura: Date; cierrePendiente: boolean }
+/**
+ * Traduce la violación del índice único `cajas_sucursal_id_codigo_key` a un
+ * error de negocio claro. La unicidad la garantiza la base de datos, por lo que
+ * este es el mecanismo real frente a condiciones de carrera al crear/editar
+ * códigos; un pre-chequeo por sí solo no sería suficiente.
+ */
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002'
+  )
+}
+
+/**
+ * ¿El usuario supervisa los turnos de caja? Solo ADMIN/SUPERVISOR autorizado
+ * (o el admin de plataforma) conserva la consulta de todas las aperturas
+ * permitidas por sucursal/empresa. Un CAJERO nunca supervisa.
+ */
+async function canSuperviseCashTurns(request: FastifyRequest): Promise<boolean> {
+  const authCtx = await getAuthContext(request)
+  return Boolean(
+    authCtx.isPlatformAdmin ||
+      (Array.isArray(authCtx.permissions) &&
+        (authCtx.permissions.includes('*') ||
+          authCtx.permissions.includes('caja.turnos.supervisar'))),
+  )
+}
+
+/**
+ * Aperturas donde el usuario autenticado tiene un turno ACTIVO. Es el único
+ * modo en que un no supervisor accede a una apertura que no abrió él (relevo de
+ * turno en una caja compartida); nunca habilita el resto de aperturas ajenas.
+ */
+async function getActiveTurnOpeningIds(input: {
   userId: string
-}) {
-  const now = new Date()
-  if (params.opening.cierrePendiente || !isSameDateInTimeZone(params.opening.fechaApertura, now)) {
-    if (!params.opening.cierrePendiente) {
-      await prisma.aperturaCaja.update({
-        where: { id: params.opening.id },
-        data: { cierrePendiente: true, updatedById: params.userId },
-      })
-    }
-
-    const openingDateLabel = formatDateInTimeZone(params.opening.fechaApertura)
-    throw createHttpError(
-      409,
-      [
-        `Caja pendiente de cierre desde el ${openingDateLabel}.`,
-        'Cierra la caja del día anterior para continuar operando.',
-      ].join('\n\n'),
-    )
-  }
-}
-
-async function getAuthenticatedUserId(request: FastifyRequest) {
-  const { userId } = await requireBranchAuthContext(request)
-  return userId
-}
-
-async function getDefaultCashDrawerForBranch(branchId: string) {
-  return prisma.caja.findFirst({
+  branchId: string
+  companyId: string
+}): Promise<Set<string>> {
+  const turns = await prisma.turnoCaja.findMany({
     where: {
-      sucursalId: branchId,
       deletedAt: null,
-      estado: 'ACTIVA',
+      estado: EstadoTurnoCaja.ACTIVO,
+      usuarioId: input.userId,
+      aperturaCaja: {
+        deletedAt: null,
+        caja: {
+          deletedAt: null,
+          sucursalId: input.branchId,
+          sucursal: { empresaId: input.companyId },
+        },
+      },
     },
-    orderBy: {
-      codigo: 'asc',
-    },
+    select: { aperturaCajaId: true },
   })
+  return new Set(turns.map((turn) => turn.aperturaCajaId))
+}
+
+/**
+ * Guard de lectura de una apertura concreta. Un no supervisor solo puede
+ * consultar la apertura que abrió o donde tiene un turno ACTIVO; cualquier otra
+ * apertura de la sucursal le queda vedada aunque conozca su identificador.
+ */
+async function assertCashOpeningReadAccess(
+  request: FastifyRequest,
+  opening: { id: string; usuarioId: string },
+): Promise<void> {
+  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
+  if (opening.usuarioId === userId) return
+  if (await canSuperviseCashTurns(request)) return
+
+  const activeTurnOpeningIds = await getActiveTurnOpeningIds({ userId, branchId, companyId })
+  if (
+    isCashOpeningVisibleToUser({
+      openingId: opening.id,
+      ownerUserId: opening.usuarioId,
+      currentUserId: userId,
+      activeTurnOpeningIds,
+      canSupervise: false,
+    })
+  ) {
+    return
+  }
+
+  throw createHttpError(
+    403,
+    'No tienes autorización para consultar esta apertura de caja.',
+    'APERTURA_AJENA_NO_AUTORIZADA',
+  )
 }
 
 export async function getActiveCashDrawer(
@@ -120,7 +190,7 @@ export async function getActiveCashDrawer(
     paymentMethodId?: string
   },
 ) {
-  const { branchId, userId } = await requireBranchAuthContext(request)
+  const { branchId, companyId, userId } = await requireBranchAuthContext(request)
 
   const opening = await prisma.aperturaCaja.findFirst({
     where: {
@@ -135,7 +205,6 @@ export async function getActiveCashDrawer(
     select: {
       id: true,
       fechaApertura: true,
-      cierrePendiente: true,
       montoAperturaEfectivo: true,
     },
   })
@@ -150,7 +219,30 @@ export async function getActiveCashDrawer(
     )
   }
 
-  await ensureOpeningClosePendingState({ opening, userId })
+  const activeTurn = await prisma.turnoCaja.findFirst({
+    where: {
+      deletedAt: null,
+      estado: 'ACTIVO',
+      usuarioId: userId,
+      aperturaCajaId: opening.id,
+      aperturaCaja: {
+        deletedAt: null,
+        caja: {
+          deletedAt: null,
+          sucursalId: branchId,
+          sucursal: { empresaId: companyId },
+        },
+      },
+    },
+    orderBy: [{ fechaInicio: 'desc' }],
+    take: 1,
+    select: {
+      id: true,
+      fechaInicio: true,
+      montoRecibido: true,
+      turnoAnteriorId: true,
+    },
+  })
 
   const selectedPaymentMethodId = params?.paymentMethodId
   const selectedPaymentMethod = selectedPaymentMethodId
@@ -227,6 +319,14 @@ export async function getActiveCashDrawer(
     openedAt: formatDateTime(opening.fechaApertura),
     openingAmount,
     expectedAmount,
+    turnoActivo: activeTurn
+      ? {
+          id: activeTurn.id,
+          fechaInicio: formatDateTime(activeTurn.fechaInicio),
+          montoRecibido: activeTurn.montoRecibido != null ? decimalToNumber(activeTurn.montoRecibido) : null,
+          turnoAnteriorId: activeTurn.turnoAnteriorId ?? null,
+        }
+      : null,
   }
 }
 
@@ -234,17 +334,27 @@ export async function getCashierDashboard(
   filters: CashierDashboardFilters,
   request: FastifyRequest,
 ) {
-  const { branchId } = await requireBranchAuthContext(request)
+  const { branchId, companyId, userId } = await requireBranchAuthContext(request)
 
   if (filters.branchId && filters.branchId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
   }
+
+  // Visibilidad del historial de aperturas. Quien supervisa turnos (ADMIN/
+  // SUPERVISOR autorizado) ve todas las aperturas de la sucursal; un CAJERO solo
+  // ve su propio trabajo y las aperturas donde tiene un turno ACTIVO (relevo en
+  // una caja compartida). Nunca se exponen las aperturas de otro cajero.
+  const canSuperviseCashHistory = await canSuperviseCashTurns(request)
+  const activeTurnOpeningIds = canSuperviseCashHistory
+    ? new Set<string>()
+    : await getActiveTurnOpeningIds({ userId, branchId, companyId })
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 
   // Get options (branches, payment methods, etc.)
+  // Las sucursales se acotan a la empresa autenticada para no exponer el resto del sistema.
   const branches = await prisma.sucursal.findMany({
-    where: { deletedAt: null, activo: true },
+    where: { deletedAt: null, activo: true, empresaId: companyId },
     select: { id: true, nombre: true, codigo: true },
     orderBy: { nombre: 'asc' },
   })
@@ -261,6 +371,33 @@ export async function getCashierDashboard(
       orden: true,
     },
     orderBy: [{ orden: 'asc' }, { codigo: 'asc' }],
+  })
+
+  // Cajas físicas de la sucursal. Se incluyen tanto activas como inactivas para
+  // que el administrador pueda gestionarlas; el selector de apertura filtra las
+  // ACTIVAS en el cliente. `aperturasActivas` evita ofrecer desactivar una caja
+  // que aún tiene una apertura abierta.
+  const cashRegisters = await prisma.caja.findMany({
+    where: {
+      deletedAt: null,
+      sucursalId: branchId,
+      sucursal: { empresaId: companyId },
+    },
+    orderBy: [{ estado: 'asc' }, { codigo: 'asc' }],
+    select: {
+      id: true,
+      codigo: true,
+      nombre: true,
+      descripcion: true,
+      estado: true,
+      _count: {
+        select: {
+          aperturas: {
+            where: { deletedAt: null, estado: EstadoAperturaCaja.ABIERTA },
+          },
+        },
+      },
+    },
   })
 
   // Get all cash drawers (aperturas)
@@ -304,6 +441,41 @@ export async function getCashierDashboard(
       fechaMovimiento: 'desc',
     },
   })
+
+  // Filtrado de visibilidad de la apertura: un no supervisor solo ve las
+  // aperturas que abrió él o donde tiene un turno activo. El supervisor conserva
+  // el historial completo de la sucursal.
+  const visibleCashDrawers = cashDrawers.filter((drawer) =>
+    isCashOpeningVisibleToUser({
+      openingId: drawer.id,
+      ownerUserId: drawer.usuarioId,
+      currentUserId: userId,
+      activeTurnOpeningIds,
+      canSupervise: canSuperviseCashHistory,
+    }),
+  )
+  const visibleDrawerIds = new Set(visibleCashDrawers.map((drawer) => drawer.id))
+  const openDrawerIds = canSuperviseCashHistory
+    ? visibleCashDrawers
+        .filter((drawer) => drawer.estado === EstadoAperturaCaja.ABIERTA)
+        .map((drawer) => drawer.id)
+    : []
+  const activeTurns = openDrawerIds.length
+    ? await prisma.turnoCaja.findMany({
+        where: {
+          aperturaCajaId: { in: openDrawerIds },
+          estado: EstadoTurnoCaja.ACTIVO,
+          deletedAt: null,
+        },
+        select: { aperturaCajaId: true, usuario: { select: { nombres: true, apellidos: true } } },
+      })
+    : []
+  const activeCashiersByOpening = new Map(
+    activeTurns.map((turn) => [turn.aperturaCajaId, formatFullName(turn.usuario)]),
+  )
+  const visibleCashMovements = canSuperviseCashHistory
+    ? cashMovements
+    : cashMovements.filter((movement) => visibleDrawerIds.has(movement.aperturaCajaId))
 
   // Get recent sales for cash calculation
   const recentSales = await prisma.venta.findMany({
@@ -373,8 +545,7 @@ export async function getCashierDashboard(
   const cashPaymentSummary = Array.from(paymentSummaryMap.values())
 
   // Map cash drawers to frontend format
-  const now = new Date()
-  const mappedCashDrawers = cashDrawers.map((drawer) => {
+  const mappedCashDrawers = visibleCashDrawers.map((drawer) => {
     const status =
       drawer.estado === 'ABIERTA'
         ? ('ABIERTA' as const)
@@ -383,7 +554,7 @@ export async function getCashierDashboard(
           : ('EN_CIERRE' as const)
 
     const openingAmount = decimalToNumber(drawer.montoAperturaEfectivo)
-    const movementsForDrawer = cashMovements.filter(
+    const movementsForDrawer = visibleCashMovements.filter(
       (m) => m.aperturaCajaId === drawer.id,
     )
     let expectedAmount = openingAmount
@@ -461,27 +632,28 @@ export async function getCashierDashboard(
 
     return {
       id: drawer.id,
+      cashRegisterId: drawer.caja.id,
       name: drawer.caja.nombre,
-      code: `${drawer.caja.codigo}-${drawer.fechaApertura
-        .toISOString()
-        .slice(0, 10)}-A`,
+      code: drawer.caja.codigo,
       branchName: drawer.caja.sucursal.nombre,
+      branchId: drawer.caja.sucursal.id,
       cashierName: formatFullName(drawer.usuario),
+      activeCashierName: activeCashiersByOpening.get(drawer.id) ?? null,
       openedAt: formatDateTime(drawer.fechaApertura),
       openingAmount,
       expectedAmount,
       countedAmount,
       differenceAmount,
       status,
-      closePending:
-        drawer.estado === 'ABIERTA' &&
-        (drawer.cierrePendiente || !isSameDateInTimeZone(drawer.fechaApertura, now)),
+      // Marca de propiedad para que el frontend pueda seleccionar por defecto la
+      // apertura del propio cajero y no la de otro usuario de la sucursal.
+      isOwnedByCurrentUser: drawer.usuarioId === userId,
       balances,
     }
   })
 
   // Map cash movements to frontend format
-  const mappedCashMovements = cashMovements.map((movement) => {
+  const mappedCashMovements = visibleCashMovements.map((movement) => {
     let type: 'VENTA' | 'INGRESO_MANUAL' | 'EGRESO' | 'RETIRO' | 'CUADRE'
     switch (movement.tipo) {
       case TipoMovimientoCaja.APERTURA:
@@ -537,7 +709,7 @@ export async function getCashierDashboard(
     .filter((sale) => sale.estado !== EstadoVenta.ANULADA)
     .reduce((sum, sale) => sum + decimalToNumber(sale.total), 0)
 
-  const totalInternalMovements = cashMovements
+  const totalInternalMovements = visibleCashMovements
     .filter(
       (m) =>
         !m.formaPago &&
@@ -579,6 +751,20 @@ export async function getCashierDashboard(
           digitalSubmethod: classification.digitalSubmethod,
         }
       }),
+      cashRegisters: cashRegisters.map((register) => ({
+        id: register.id,
+        codigo: register.codigo,
+        nombre: register.nombre,
+        descripcion: register.descripcion,
+        estado: register.estado,
+        aperturasActivas: register._count.aperturas,
+        // Disponibilidad por caja física: activa y sin apertura abierta. Varias
+        // cajas de la sucursal pueden recibir aperturas en paralelo.
+        disponibleParaApertura: isCashRegisterAvailableForOpening({
+          estado: register.estado,
+          aperturasActivas: register._count.aperturas,
+        }),
+      })),
     },
   }
 }
@@ -587,17 +773,21 @@ export async function openCashDrawer(
   request: FastifyRequest,
   data: {
     branchId?: string
+    cajaId?: string
     openingAmount: number
     observations?: string
   },
 ) {
   await requirePermission(request, 'caja.manage')
-  const { userId, branchId } = await requireBranchAuthContext(request)
+  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
   const targetBranchId = data.branchId ?? branchId
 
   if (data.branchId && data.branchId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para abrir caja en otra sucursal.')
   }
+
+  const turnScope = { userId, branchId: targetBranchId, companyId }
+  await assertNoActiveCashTurnForUser(prisma, turnScope)
 
   const existingOpenDrawerForUser = await prisma.aperturaCaja.findFirst({
     where: {
@@ -609,95 +799,411 @@ export async function openCashDrawer(
   })
 
   if (existingOpenDrawerForUser) {
-    await ensureOpeningClosePendingState({
-      opening: {
-        id: existingOpenDrawerForUser.id,
-        fechaApertura: existingOpenDrawerForUser.fechaApertura,
-        cierrePendiente: existingOpenDrawerForUser.cierrePendiente,
-      },
-      userId,
-    })
-
     throw createHttpError(
       400,
-      `Ya tienes una caja abierta en ${existingOpenDrawerForUser.caja.sucursal.nombre}. Cierra el turno antes de abrir una nueva caja.`,
+      `Ya tienes una caja abierta en ${existingOpenDrawerForUser.caja.sucursal.nombre}. Cierra esa apertura antes de abrir una nueva caja.`,
     )
   }
 
-  // Get or create a cash drawer for the branch
-  let cashDrawer = await getDefaultCashDrawerForBranch(targetBranchId)
+  // Selección de la caja física que se abre. Se resuelve de forma explícita
+  // para no elegir silenciosamente la primera caja ni reutilizar «Caja
+  // Principal» cuando la sucursal ya tiene varias: con una sola caja activa se
+  // usa esa; con ninguna se informa; con varias se exige una selección.
+  const activeRegisters = await prisma.caja.findMany({
+    where: {
+      sucursalId: targetBranchId,
+      deletedAt: null,
+      estado: EstadoCaja.ACTIVA,
+    },
+    orderBy: { codigo: 'asc' },
+    select: { id: true },
+  })
 
-  if (!cashDrawer) {
-    await requireCanAdminCajasEstructuralmente(request)
-    cashDrawer = await prisma.caja.create({
-      data: {
+  const selection = resolveOpeningCashRegisterSelection({
+    requestedRegisterId: data.cajaId ?? null,
+    activeRegisters,
+  })
+
+  let cashDrawer: { id: string } | null = null
+
+  if (selection.ok) {
+    // Revalidación acotada a la sucursal para no confiar en el id del cliente.
+    cashDrawer = await prisma.caja.findFirst({
+      where: {
+        id: selection.registerId,
         sucursalId: targetBranchId,
-        codigo: 'CAJA-001',
-        nombre: 'Caja Principal',
-        createdById: userId,
-        updatedById: userId,
+        deletedAt: null,
+        estado: EstadoCaja.ACTIVA,
       },
+      select: { id: true },
     })
+    if (!cashDrawer) {
+      throw createHttpError(404, 'La caja seleccionada ya no está disponible.')
+    }
+  } else if (selection.reason === 'NONE_AVAILABLE') {
+    // Compatibilidad: sucursal sin cajas. El administrador autorizado puede
+    // crearla en el momento (no se reutiliza una ya existente: no hay ninguna).
+    await requireCanAdminCajasEstructuralmente(request)
+    const created = await createCashRegister(request, {
+      branchId: targetBranchId, nombre: 'Caja Principal',
+    })
+    cashDrawer = { id: created.register.id }
+  } else {
+    throw createHttpError(400, selection.message)
   }
 
-  const existingOpenDrawerForBranch = await prisma.aperturaCaja.findFirst({
+  // Una apertura por CAJA FÍSICA (no por sucursal): varias cajas activas de la
+  // misma sucursal pueden tener su propia apertura abierta en simultáneo. Solo
+  // se bloquea si la caja física elegida ya tiene una apertura abierta.
+  const existingOpenDrawerForRegister = await prisma.aperturaCaja.findFirst({
     where: {
-      caja: {
-        sucursalId: targetBranchId,
-      },
+      cajaId: cashDrawer.id,
       estado: EstadoAperturaCaja.ABIERTA,
       deletedAt: null,
     },
     include: cashDrawerInclude,
   })
 
-  if (existingOpenDrawerForBranch) {
-    await ensureOpeningClosePendingState({
-      opening: {
-        id: existingOpenDrawerForBranch.id,
-        fechaApertura: existingOpenDrawerForBranch.fechaApertura,
-        cierrePendiente: existingOpenDrawerForBranch.cierrePendiente,
-      },
-      userId,
-    })
-
+  if (existingOpenDrawerForRegister) {
     throw createHttpError(
       400,
-      `Ya existe una caja abierta para esta sucursal (responsable: ${formatFullName(existingOpenDrawerForBranch.usuario)}).`,
+      `${existingOpenDrawerForRegister.caja.nombre} ya tiene una apertura abierta (responsable: ${formatFullName(existingOpenDrawerForRegister.usuario)}). Cierra esa apertura o elige otra caja física.`,
     )
   }
 
-  // Create the opening
-  const opening = await prisma.aperturaCaja.create({
-    data: {
-      cajaId: cashDrawer.id,
-      usuarioId: userId,
-      montoAperturaEfectivo: toDecimal(data.openingAmount, 2),
-      observaciones: toOptionalString(data.observations),
-      createdById: userId,
-      updatedById: userId,
-    },
-    include: cashDrawerInclude,
-  })
+  const registerId = cashDrawer.id
 
-  // Create the opening movement
-  await prisma.movimientoCaja.create({
-    data: {
-      aperturaCajaId: opening.id,
-      tipo: TipoMovimientoCaja.APERTURA,
-      operacion: OperacionCaja.INGRESO,
-      monto: toDecimal(data.openingAmount, 2),
-      observaciones: 'Apertura de caja',
-      createdById: userId,
-      updatedById: userId,
-    },
-  })
+  // Apertura física + primer turno del cajero en una sola transacción: si algo
+  // falla, no queda una caja abierta sin turno. El turno arranca con el mismo
+  // efectivo inicial declarado (`montoRecibido`). El cálculo de saldos no lo
+  // duplica porque el esperado de la apertura ignora su propio movimiento
+  // `APERTURA` y el esperado del turno parte de esa única declaración.
+  const result = await runSerializableTx(async (tx) => {
+    await assertNoActiveCashTurnForUser(tx, turnScope)
+
+    // Revalidación dentro de la transacción: otra petición concurrente pudo
+    // abrir esta misma caja física entre la lectura previa y este punto.
+    const concurrentOpening = await tx.aperturaCaja.findFirst({
+      where: {
+        cajaId: registerId,
+        estado: EstadoAperturaCaja.ABIERTA,
+        deletedAt: null,
+      },
+      select: { id: true },
+    })
+
+    const decision = resolveOpeningInitialTurnDecision({
+      registerAlreadyOpen: Boolean(concurrentOpening),
+      openingAmount: data.openingAmount,
+    })
+    if (!decision.ok) {
+      throw createHttpError(400, decision.message, decision.code)
+    }
+
+    const montoInicial = toDecimal(decision.turnoMontoRecibido, 2)
+
+    const opening = await tx.aperturaCaja.create({
+      data: {
+        cajaId: registerId,
+        usuarioId: userId,
+        montoAperturaEfectivo: montoInicial,
+        observaciones: toOptionalString(data.observations),
+        createdById: userId,
+        updatedById: userId,
+      },
+      select: { id: true },
+    })
+
+    await tx.movimientoCaja.create({
+      data: {
+        aperturaCajaId: opening.id,
+        tipo: TipoMovimientoCaja.APERTURA,
+        operacion: OperacionCaja.INGRESO,
+        monto: montoInicial,
+        observaciones: 'Apertura de caja',
+        createdById: userId,
+        updatedById: userId,
+      },
+    })
+
+    const cashMethod = await tx.formaPago.findFirst({
+      where: { codigo: CodigoFormaPago.EFECTIVO, activo: true, deletedAt: null },
+      select: { id: true },
+    })
+    if (!cashMethod) throw createHttpError(400, 'No existe un medio de pago efectivo disponible.')
+    await transferCashDrawerFunds(tx, {
+      companyId, branchId: targetBranchId, userId, operationId: opening.id,
+      openingId: opening.id, direction: 'APERTURA',
+      paymentMethodId: cashMethod.id, amount: decision.turnoMontoRecibido,
+    })
+
+    // Inicio automático del turno del cajero con el efectivo inicial declarado.
+    const turno = await tx.turnoCaja.create({
+      data: {
+        aperturaCajaId: opening.id,
+        usuarioId: userId,
+        estado: EstadoTurnoCaja.ACTIVO,
+        montoRecibido: montoInicial,
+        observaciones: toOptionalString(data.observations),
+      },
+      select: { id: true },
+    })
+
+    return { openingId: opening.id, turnoId: turno.id }
+  }, 'La caja o el turno cambió mientras se procesaba la apertura. Actualiza Caja e inténtalo de nuevo.')
 
   return {
     success: true,
-    openingId: opening.id,
+    openingId: result.openingId,
+    turnoId: result.turnoId,
   }
 }
+
+// ============================================================================
+// Gestión de cajas físicas (`Caja`)
+//
+// La estructura de cajas (código, nombre, descripción, estado) solo la
+// administra el ADMIN autorizado del vertical; los cajeros únicamente pueden
+// elegir una caja activa al abrir. Nunca se borra físicamente una caja: se
+// desactiva, conservando intactas todas sus aperturas y su historial.
+// ============================================================================
+
+type CashRegisterWriteData = {
+  branchId?: string
+  codigo?: string
+  nombre: string
+  descripcion?: string | null
+}
+
+const cashRegisterSelect = {
+  id: true,
+  codigo: true,
+  nombre: true,
+  descripcion: true,
+  estado: true,
+  createdAt: true,
+  updatedAt: true,
+  _count: {
+    select: {
+      aperturas: {
+        where: { deletedAt: null, estado: EstadoAperturaCaja.ABIERTA },
+      },
+    },
+  },
+} satisfies Prisma.CajaSelect
+
+type CashRegisterRow = {
+  id: string
+  codigo: string
+  nombre: string
+  descripcion: string | null
+  estado: EstadoCaja
+  createdAt: Date
+  updatedAt: Date
+  _count: { aperturas: number }
+}
+
+function toCashRegisterPayload(register: CashRegisterRow) {
+  return {
+    id: register.id,
+    codigo: register.codigo,
+    nombre: register.nombre,
+    descripcion: register.descripcion,
+    estado: register.estado,
+    aperturasActivas: register._count.aperturas,
+    disponibleParaApertura: isCashRegisterAvailableForOpening({
+      estado: register.estado,
+      aperturasActivas: register._count.aperturas,
+    }),
+    createdAt: formatDateTime(register.createdAt),
+    updatedAt: formatDateTime(register.updatedAt),
+  }
+}
+
+/** Lista las cajas físicas de la sucursal (activas e inactivas). */
+async function resolveRegisterBranch(request: FastifyRequest, requestedBranchId?: string) {
+  const ctx = await requireBranchAuthContext(request)
+  const access = cashRegisterAdministrationAccess(ctx.roles, ctx.companyTypeCode)
+  const branchId = requestedBranchId ?? ctx.branchId
+  if (branchId !== ctx.branchId && !access.canManage) {
+    throw createHttpError(403, 'Solo puedes gestionar cajas de tu sucursal.')
+  }
+  const branch = await prisma.sucursal.findFirst({
+    where: { id: branchId, empresaId: ctx.companyId, activo: true, deletedAt: null },
+    select: { id: true, codigo: true },
+  })
+  if (!branch) throw createHttpError(404, 'Sucursal no disponible en tu empresa.')
+  return { ...ctx, branchId, branchCode: branch.codigo, registerAccess: access }
+}
+
+export async function listCashRegisters(request: FastifyRequest, requestedBranchId?: string) {
+  await requirePermission(request, 'caja.read')
+  const { branchId, companyId } = await resolveRegisterBranch(request, requestedBranchId)
+
+  const registers = await prisma.caja.findMany({
+    where: {
+      deletedAt: null,
+      sucursalId: branchId,
+      sucursal: { empresaId: companyId },
+    },
+    orderBy: [{ estado: 'asc' }, { codigo: 'asc' }],
+    select: cashRegisterSelect,
+  })
+
+  return { registers: registers.map(toCashRegisterPayload) }
+}
+
+export async function createCashRegister(
+  request: FastifyRequest,
+  data: CashRegisterWriteData,
+) {
+  await requirePermission(request, 'caja.manage')
+  const { userId, branchId, branchCode, companyId, registerAccess } = await resolveRegisterBranch(request, data.branchId)
+  if (!registerAccess.canCreate) {
+    throw createHttpError(403, 'Solo el administrador o supervisor autorizado puede crear cajas.')
+  }
+
+  await assertPlanCapacity(companyId, 'cajas')
+
+  return runFundsTransaction(async (tx) => {
+    const existing = await tx.caja.findMany({
+      where: { sucursalId: branchId }, select: { codigo: true },
+    })
+    const codigo = nextCashRegisterCode(existing.map((row) => row.codigo), branchCode)
+    const validation = validateCashRegisterInput({ ...data, codigo })
+    if (!validation.ok) throw createHttpError(400, validation.errors.join(' '))
+    const created = await tx.caja.create({
+      data: { sucursalId: branchId, ...validation.value, createdById: userId, updatedById: userId },
+      select: cashRegisterSelect,
+    })
+    return { register: toCashRegisterPayload(created) }
+  }, 'Otra persona está creando una caja. Inténtalo nuevamente para asignar el siguiente código.')
+}
+
+/**
+ * Edita nombre y descripción de una caja; conserva su código asignado. No toca las aperturas
+ * históricas: los importes y movimientos pasados permanecen intactos.
+ */
+export async function updateCashRegister(
+  request: FastifyRequest,
+  registerId: string,
+  data: CashRegisterWriteData,
+) {
+  await requirePermission(request, 'caja.manage')
+  await requireCanManageCashRegisters(request)
+  const { userId, branchId, companyId } = await resolveRegisterBranch(request, data.branchId)
+
+  const register = await prisma.caja.findFirst({
+    where: {
+      id: registerId,
+      deletedAt: null,
+      sucursalId: branchId,
+      sucursal: { empresaId: companyId },
+    },
+    select: { id: true, codigo: true },
+  })
+  if (!register) {
+    throw createHttpError(404, 'Caja no encontrada.')
+  }
+
+  const validation = validateCashRegisterInput({ ...data, codigo: register.codigo })
+  if (!validation.ok) {
+    throw createHttpError(400, validation.errors.join(' '))
+  }
+  const { codigo, nombre, descripcion } = validation.value
+
+
+  const siblings = await prisma.caja.findMany({
+    where: { sucursalId: branchId, deletedAt: null },
+    select: { id: true, codigo: true },
+  })
+  if (isDuplicateCashRegisterCode(codigo, siblings, register.id)) {
+    throw createHttpError(
+      409,
+      `Ya existe una caja con el código ${codigo} en esta sucursal.`,
+    )
+  }
+
+  try {
+    const updated = await prisma.caja.update({
+      where: { id: register.id },
+      data: { codigo, nombre, descripcion, updatedById: userId },
+      select: cashRegisterSelect,
+    })
+    return { register: toCashRegisterPayload(updated) }
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      throw createHttpError(
+        409,
+        `Ya existe una caja con el código ${codigo} en esta sucursal.`,
+      )
+    }
+    throw error
+  }
+}
+
+/**
+ * Activa o desactiva una caja. No se permite desactivar una caja con una
+ * apertura activa: debe cerrarse primero.
+ */
+export async function setCashRegisterStatus(
+  request: FastifyRequest,
+  registerId: string,
+  data: { estado: CashRegisterEstadoInput; branchId?: string },
+) {
+  await requirePermission(request, 'caja.manage')
+  await requireCanManageCashRegisters(request)
+  const { userId, branchId, companyId } = await resolveRegisterBranch(request, data.branchId)
+
+  const register = await prisma.caja.findFirst({
+    where: {
+      id: registerId,
+      deletedAt: null,
+      sucursalId: branchId,
+      sucursal: { empresaId: companyId },
+    },
+    select: { id: true, estado: true },
+  })
+  if (!register) {
+    throw createHttpError(404, 'Caja no encontrada.')
+  }
+
+  const activeOpenings = await prisma.aperturaCaja.count({
+    where: {
+      cajaId: register.id,
+      deletedAt: null,
+      estado: EstadoAperturaCaja.ABIERTA,
+    },
+  })
+
+  const decision = resolveCashRegisterStatusChange({
+    estadoActual: register.estado,
+    estadoDeseado: data.estado,
+    tieneAperturaActiva: activeOpenings > 0,
+  })
+  if (!decision.ok) {
+    throw createHttpError(409, decision.message)
+  }
+
+  if (!decision.cambiado) {
+    const current = await prisma.caja.findUniqueOrThrow({
+      where: { id: register.id },
+      select: cashRegisterSelect,
+    })
+    return { register: toCashRegisterPayload(current), changed: false }
+  }
+
+  if (decision.estado === 'ACTIVA') await assertPlanCapacity(companyId, 'cajas')
+
+  const updated = await prisma.caja.update({
+    where: { id: register.id },
+    data: { estado: decision.estado, updatedById: userId },
+    select: cashRegisterSelect,
+  })
+  return { register: toCashRegisterPayload(updated), changed: true }
+}
+
+type CashRegisterEstadoInput = 'ACTIVA' | 'INACTIVA'
 
 export async function closeCashDrawer(
   request: FastifyRequest,
@@ -707,199 +1213,206 @@ export async function closeCashDrawer(
     observations?: string
   },
 ) {
-  await requirePermission(request, 'caja.manage')
+  await requirePermission(request, 'caja.cierre.manage')
   await requireCanCloseCashDrawer(request)
   const { userId, branchId, companyId } = await requireBranchAuthContext(request)
 
-  const opening = await prisma.aperturaCaja.findFirst({
-    where: {
-      id: data.openingId,
-      deletedAt: null,
-      caja: {
+  return runFundsTransaction(async (tx) => {
+    const opening = await tx.aperturaCaja.findFirst({
+      where: {
+        id: data.openingId,
         deletedAt: null,
-        sucursalId: branchId,
-        empresaId: companyId,
-      },
-    },
-    include: {
-      conciliaciones: {
-        where: { deletedAt: null },
-        orderBy: { fechaConciliacion: 'desc' },
-        take: 1,
-        include: {
-          detalles: {
-            where: { deletedAt: null },
-          },
+        caja: {
+          deletedAt: null,
+          sucursalId: branchId,
+          sucursal: { empresaId: companyId },
         },
       },
-      movimientos: true,
-    },
-  })
-
-  if (!opening) {
-    throw createHttpError(404, 'Apertura de caja no encontrada.')
-  }
-
-  if (opening.usuarioId !== userId) {
-    throw createHttpError(403, 'Esta caja solo puede ser cerrada por el usuario que la abrió.')
-  }
-
-  if (opening.estado !== EstadoAperturaCaja.ABIERTA) {
-    throw createHttpError(400, 'La caja ya está cerrada.')
-  }
-
-  const latestReconciliation = opening.conciliaciones[0] ?? null
-
-  // Calculate expected by payment method (universal)
-  const { expectedMap, cashMethodId } = await buildExpectedByPaymentMethod(opening.id)
-
-  let autoReconciliationId: string | null = null
-
-  // If user did NOT save an explicit reconciliation before closing → auto-generate one now using counted cash only (for EFECTIVO) and system=declared for digital methods
-  if (!latestReconciliation) {
-    const paymentMethods = await prisma.formaPago.findMany({
-      where: {
-        deletedAt: null,
-        activo: true,
+      include: {
+        conciliaciones: {
+          where: { deletedAt: null },
+          orderBy: { fechaConciliacion: 'desc' },
+          take: 1,
+          include: {
+            detalles: {
+              where: { deletedAt: null },
+            },
+          },
+        },
+        movimientos: true,
       },
-      select: { id: true, codigo: true },
     })
 
-    let totalExpected = 0
-    let totalCounted = 0
-
-    const detailsData: Array<{
-      formaPagoId: string
-      montoSistema: number
-      montoDeclarado: number
-      diferencia: number
-    }> = []
-
-    for (const method of paymentMethods) {
-      const expectedAmount = roundMoney(expectedMap.get(method.id) ?? 0)
-      const countedAmount =
-        method.id === cashMethodId
-          ? roundMoney(data.countedAmount)
-          : expectedAmount // digitales: no hay contado manual, usamos sistema
-      totalExpected += expectedAmount
-      totalCounted += countedAmount
-      detailsData.push({
-        formaPagoId: method.id,
-        montoSistema: expectedAmount,
-        montoDeclarado: countedAmount,
-        diferencia: roundMoney(countedAmount - expectedAmount),
-      })
+    if (!opening) {
+      throw createHttpError(404, 'Apertura de caja no encontrada.')
     }
 
-    const totalDifference = roundMoney(totalCounted - totalExpected)
-    const observationsForReconciliation = toOptionalString(data.observations)
-    if (totalDifference !== 0 && !observationsForReconciliation) {
+    // Regla 3: el cierre físico ya está restringido por permiso
+    // (`caja.cierre.manage`) y por rol (`requireCanCloseCashDrawer`), y la
+    // consulta está acotada a la sucursal y empresa de la sesión. Por eso un
+    // administrador o supervisor autorizado puede cerrar aperturas ajenas de su
+    // sucursal/empresa; se registra a quien cierra (`usuarioId`).
+    if (opening.estado !== EstadoAperturaCaja.ABIERTA) {
+      throw createHttpError(400, 'La caja ya está cerrada.')
+    }
+
+    const latestReconciliation = opening.conciliaciones[0] ?? null
+
+    // Calculate expected by payment method (universal)
+    const { expectedMap, cashMethodId } = await buildExpectedByPaymentMethod(opening.id, tx)
+
+    let autoReconciliationId: string | null = null
+
+    // If user did NOT save an explicit reconciliation before closing → auto-generate one now using counted cash only (for EFECTIVO) and system=declared for digital methods
+    if (!latestReconciliation) {
+      const paymentMethods = await tx.formaPago.findMany({
+        where: {
+          deletedAt: null,
+          activo: true,
+        },
+        select: { id: true, codigo: true },
+      })
+
+      let totalExpected = 0
+      let totalCounted = 0
+
+      const detailsData: Array<{
+        formaPagoId: string
+        montoSistema: number
+        montoDeclarado: number
+        diferencia: number
+      }> = []
+
+      for (const method of paymentMethods) {
+        const expectedAmount = roundMoney(expectedMap.get(method.id) ?? 0)
+        const countedAmount =
+          method.id === cashMethodId
+            ? roundMoney(data.countedAmount)
+            : expectedAmount // digitales: no hay contado manual, usamos sistema
+        totalExpected += expectedAmount
+        totalCounted += countedAmount
+        detailsData.push({
+          formaPagoId: method.id,
+          montoSistema: expectedAmount,
+          montoDeclarado: countedAmount,
+          diferencia: roundMoney(countedAmount - expectedAmount),
+        })
+      }
+
+      const totalDifference = roundMoney(totalCounted - totalExpected)
+      const observationsForReconciliation = toOptionalString(data.observations)
+      if (totalDifference !== 0 && !observationsForReconciliation) {
+        throw createHttpError(
+          400,
+          'Debes registrar observaciones en el cierre cuando exista diferencia en la conciliación.',
+        )
+      }
+
+      const auto = await tx.conciliacionCaja.create({
+        data: {
+          aperturaCajaId: opening.id,
+          usuarioId: userId,
+          montoSistemaTotal: toDecimal(totalExpected, 2),
+          montoDeclaradoTotal: toDecimal(totalCounted, 2),
+          diferenciaTotal: toDecimal(totalDifference, 2),
+          observaciones: observationsForReconciliation,
+          createdById: userId,
+          updatedById: userId,
+          detalles: {
+            createMany: {
+              data: detailsData.map((d) => ({
+                formaPagoId: d.formaPagoId,
+                montoSistema: toDecimal(d.montoSistema, 2),
+                montoDeclarado: toDecimal(d.montoDeclarado, 2),
+                diferencia: toDecimal(d.diferencia, 2),
+                createdById: userId,
+                updatedById: userId,
+              })),
+            },
+          },
+        },
+      })
+      autoReconciliationId = auto.id
+    }
+
+    const reconciliationToUse = latestReconciliation ?? autoReconciliationId
+      ? await tx.conciliacionCaja.findFirst({
+          where: {
+            id: latestReconciliation?.id ?? autoReconciliationId ?? '',
+            deletedAt: null,
+          },
+          select: {
+            id: true,
+            diferenciaTotal: true,
+            observaciones: true,
+          },
+        })
+      : null
+
+    const reconciliationDifference = reconciliationToUse
+      ? decimalToNumber(reconciliationToUse.diferenciaTotal)
+      : 0
+    const reconciliationObservations = reconciliationToUse?.observaciones?.trim() ?? ''
+
+    if (reconciliationDifference !== 0 && reconciliationObservations.length === 0) {
       throw createHttpError(
         400,
-        'Debes registrar observaciones en el cierre cuando exista diferencia en la conciliación.',
+        'Debes registrar observaciones en la conciliación cuando exista diferencia.',
       )
     }
 
-    const auto = await prisma.conciliacionCaja.create({
+    const expectedCashAmount = roundMoney(expectedMap.get(cashMethodId) ?? 0)
+    const differenceAmount = roundMoney(data.countedAmount - expectedCashAmount)
+
+    // Create the closing
+    const closing = await tx.cierreCaja.create({
       data: {
         aperturaCajaId: opening.id,
         usuarioId: userId,
-        montoSistemaTotal: toDecimal(totalExpected, 2),
-        montoDeclaradoTotal: toDecimal(totalCounted, 2),
-        diferenciaTotal: toDecimal(totalDifference, 2),
-        observaciones: observationsForReconciliation,
+        montoSistemaEfectivo: toDecimal(expectedCashAmount, 2),
+        montoDeclaradoEfectivo: toDecimal(data.countedAmount, 2),
+        diferenciaEfectivo: toDecimal(differenceAmount, 2),
+        observaciones: toOptionalString(data.observations),
         createdById: userId,
         updatedById: userId,
-        detalles: {
-          createMany: {
-            data: detailsData.map((d) => ({
-              formaPagoId: d.formaPagoId,
-              montoSistema: toDecimal(d.montoSistema, 2),
-              montoDeclarado: toDecimal(d.montoDeclarado, 2),
-              diferencia: toDecimal(d.diferencia, 2),
-              createdById: userId,
-              updatedById: userId,
-            })),
-          },
-        },
       },
     })
-    autoReconciliationId = auto.id
-  }
 
-  const reconciliationToUse = latestReconciliation ?? autoReconciliationId
-    ? await prisma.conciliacionCaja.findFirst({
-        where: {
-          id: latestReconciliation?.id ?? autoReconciliationId ?? '',
-          deletedAt: null,
-        },
-        select: {
-          id: true,
-          diferenciaTotal: true,
-          observaciones: true,
-        },
-      })
-    : null
+    // Update the opening status
+    await tx.aperturaCaja.update({
+      where: { id: opening.id },
+      data: {
+        estado: EstadoAperturaCaja.CERRADA,
+        updatedById: userId,
+      },
+    })
 
-  const reconciliationDifference = reconciliationToUse
-    ? decimalToNumber(reconciliationToUse.diferenciaTotal)
-    : 0
-  const reconciliationObservations = reconciliationToUse?.observaciones?.trim() ?? ''
+    const isLateClose = !isSameDateInTimeZone(opening.fechaApertura, closing.fechaCierre)
+    const closingObservation = isLateClose ? 'Cierre tardío' : 'Cierre de caja'
 
-  if (reconciliationDifference !== 0 && reconciliationObservations.length === 0) {
-    throw createHttpError(
-      400,
-      'Debes registrar observaciones en la conciliación cuando exista diferencia.',
-    )
-  }
+    // Create the closing movement
+    await tx.movimientoCaja.create({
+      data: {
+        aperturaCajaId: opening.id,
+        tipo: TipoMovimientoCaja.CIERRE,
+        operacion: OperacionCaja.EGRESO,
+        monto: toDecimal(data.countedAmount, 2),
+        observaciones: closingObservation,
+        createdById: userId,
+        updatedById: userId,
+      },
+    })
 
-  const expectedCashAmount = roundMoney(expectedMap.get(cashMethodId) ?? 0)
-  const differenceAmount = roundMoney(data.countedAmount - expectedCashAmount)
+    await transferCashDrawerFunds(tx, {
+      companyId, branchId, userId, operationId: closing.id, openingId: opening.id, direction: 'CIERRE',
+      paymentMethodId: cashMethodId, amount: data.countedAmount,
+    })
 
-  // Create the closing
-  const closing = await prisma.cierreCaja.create({
-    data: {
-      aperturaCajaId: opening.id,
-      usuarioId: userId,
-      montoSistemaEfectivo: toDecimal(expectedCashAmount, 2),
-      montoDeclaradoEfectivo: toDecimal(data.countedAmount, 2),
-      diferenciaEfectivo: toDecimal(differenceAmount, 2),
-      observaciones: toOptionalString(data.observations),
-      createdById: userId,
-      updatedById: userId,
-    },
+    return {
+      success: true,
+      closingId: closing.id,
+    }
   })
-
-  // Update the opening status
-  await prisma.aperturaCaja.update({
-    where: { id: opening.id },
-    data: {
-      estado: EstadoAperturaCaja.CERRADA,
-      cierrePendiente: false,
-      updatedById: userId,
-    },
-  })
-
-  const isLateClose = !isSameDateInTimeZone(opening.fechaApertura, closing.fechaCierre)
-  const closingObservation = isLateClose ? 'Cierre tardío' : 'Cierre de caja'
-
-  // Create the closing movement
-  await prisma.movimientoCaja.create({
-    data: {
-      aperturaCajaId: opening.id,
-      tipo: TipoMovimientoCaja.CIERRE,
-      operacion: OperacionCaja.EGRESO,
-      monto: toDecimal(data.countedAmount, 2),
-      observaciones: closingObservation,
-      createdById: userId,
-      updatedById: userId,
-    },
-  })
-
-  return {
-    success: true,
-    closingId: closing.id,
-  }
 }
 
 type CreateCashMovementData = {
@@ -917,12 +1430,17 @@ export async function createCashMovement(
   data: CreateCashMovementData,
 ) {
   await requirePermission(request, 'caja.manage')
-  const userId = await getAuthenticatedUserId(request)
+  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
 
   const opening = await prisma.aperturaCaja.findFirst({
     where: {
       id: data.openingId,
       deletedAt: null,
+      caja: {
+        deletedAt: null,
+        sucursalId: branchId,
+        sucursal: { empresaId: companyId },
+      },
     },
   })
 
@@ -930,18 +1448,28 @@ export async function createCashMovement(
     throw createHttpError(404, 'Apertura de caja no encontrada.')
   }
 
-  if (opening.usuarioId !== userId) {
-    throw createHttpError(403, 'No tienes permisos para registrar movimientos en esta caja.')
-  }
-
-  await ensureOpeningClosePendingState({
-    opening: {
-      id: opening.id,
-      fechaApertura: opening.fechaApertura,
-      cierrePendiente: opening.cierrePendiente,
+  // Registrar movimientos exige un turno ACTIVO del usuario en ESTA apertura.
+  // Ya no basta con ser quien abrió la caja: tras finalizar su turno (de forma
+  // normal o EXCEPCIONAL por un ADMIN/SUPERVISOR) el cajero queda sin turno y no
+  // puede seguir operando la caja. El permiso `caja.manage` por sí solo no
+  // habilita el alta de movimientos. El alcance de sucursal y empresa ya quedó
+  // acotado en la consulta anterior, de modo que no se confía en identificadores
+  // enviados por el cliente.
+  const activeTurnForUser = await prisma.turnoCaja.findFirst({
+    where: {
+      aperturaCajaId: opening.id,
+      usuarioId: userId,
+      deletedAt: null,
+      estado: EstadoTurnoCaja.ACTIVO,
     },
-    userId,
+    select: { id: true },
   })
+  const movementRequirement = resolveCashMovementTurnRequirement({
+    hasActiveTurn: Boolean(activeTurnForUser),
+  })
+  if (!movementRequirement.allowed) {
+    throw createHttpError(403, movementRequirement.message, movementRequirement.code)
+  }
 
   if (opening.estado !== EstadoAperturaCaja.ABIERTA) {
     throw createHttpError(400, 'La caja no está abierta.')
@@ -973,6 +1501,13 @@ export async function createCashMovement(
     paymentMethodId = defaultCash?.id ?? null
   }
 
+  const turnoCajaId = await resolveTurnoCajaIdForMovement(prisma, {
+    userId,
+    branchId,
+    companyId,
+    aperturaCajaId: opening.id,
+  })
+
   const movement = await prisma.movimientoCaja.create({
     data: {
       aperturaCajaId: opening.id,
@@ -988,6 +1523,7 @@ export async function createCashMovement(
       observaciones: toOptionalString(
         data.observations || data.concept || 'Movimiento manual',
       ),
+      turnoCajaId,
       createdById: userId,
       updatedById: userId,
     },
@@ -1038,8 +1574,8 @@ function roundMoney(value: number) {
   return Math.round((value + Number.EPSILON) * 100) / 100
 }
 
-async function buildExpectedByPaymentMethod(openingId: string) {
-  const paymentMethods = await prisma.formaPago.findMany({
+async function buildExpectedByPaymentMethod(openingId: string, db: Prisma.TransactionClient = prisma) {
+  const paymentMethods = await db.formaPago.findMany({
     where: {
       deletedAt: null,
       activo: true,
@@ -1058,7 +1594,7 @@ async function buildExpectedByPaymentMethod(openingId: string) {
     throw createHttpError(500, 'No existe la forma de pago EFECTIVO.')
   }
 
-  const opening = await prisma.aperturaCaja.findFirst({
+  const opening = await db.aperturaCaja.findFirst({
     where: {
       id: openingId,
       deletedAt: null,
@@ -1118,7 +1654,7 @@ export async function getCashReconciliationPreview(
       caja: {
         deletedAt: null,
         sucursalId: branchId,
-        empresaId: companyId,
+        sucursal: { empresaId: companyId },
       },
     },
     include: {
@@ -1143,6 +1679,10 @@ export async function getCashReconciliationPreview(
   if (!opening) {
     throw createHttpError(404, 'Apertura de caja no encontrada.')
   }
+
+  // Un cajero no puede consultar la vista previa de conciliación de la apertura
+  // de otro cajero de la misma sucursal.
+  await assertCashOpeningReadAccess(request, opening)
 
   if (opening.estado !== EstadoAperturaCaja.ABIERTA) {
     throw createHttpError(400, 'La caja no está abierta.')
@@ -1230,7 +1770,10 @@ export async function saveCashReconciliation(
   request: FastifyRequest,
   payload: CashReconciliationPayload,
 ) {
-  await requirePermission(request, 'caja.manage')
+  // Reglas 2 y 3: la conciliación es una tarea de supervisión. Un cajero no la
+  // realiza; solo administradores y supervisores autorizados de la sucursal.
+  await requirePermission(request, 'caja.cierre.manage')
+  await requireCanCloseCashDrawer(request)
   const { userId, branchId, companyId } = await requireBranchAuthContext(request)
 
   const opening = await prisma.aperturaCaja.findFirst({
@@ -1240,13 +1783,14 @@ export async function saveCashReconciliation(
       caja: {
         deletedAt: null,
         sucursalId: branchId,
-        empresaId: companyId,
+        sucursal: { empresaId: companyId },
       },
     },
     select: {
       id: true,
       usuarioId: true,
       estado: true,
+      fechaApertura: true,
     },
   })
 
@@ -1284,6 +1828,21 @@ export async function saveCashReconciliation(
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    const existing = await tx.conciliacionCaja.findFirst({
+      where: {
+        aperturaCajaId: opening.id,
+        deletedAt: null,
+      },
+      select: { id: true },
+    })
+    if (existing) {
+      throw createHttpError(
+        409,
+        'Esta apertura ya tiene una conciliación guardada. Continúa con el cierre de caja.',
+        'CONCILIACION_CAJA_YA_GUARDADA',
+      )
+    }
+
     const created = await tx.conciliacionCaja.create({
       data: {
         aperturaCajaId: opening.id,
@@ -1312,6 +1871,9 @@ export async function saveCashReconciliation(
     }
 
     return created.id
+  }, {
+    isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+    timeout: 15000,
   })
 
   return {
@@ -1336,7 +1898,10 @@ type CashCountsQuery = {
 }
 
 export async function createCashCount(request: FastifyRequest, payload: CashCountPayload) {
-  await requirePermission(request, 'caja.manage')
+  // Reglas 2 y 3: el arqueo es una tarea de supervisión. Un cajero no lo
+  // realiza; solo administradores y supervisores autorizados de la sucursal.
+  await requirePermission(request, 'caja.cierre.manage')
+  await requireCanCloseCashDrawer(request)
   const { userId, branchId, companyId } = await requireBranchAuthContext(request)
 
   const opening = await prisma.aperturaCaja.findFirst({
@@ -1346,13 +1911,14 @@ export async function createCashCount(request: FastifyRequest, payload: CashCoun
       caja: {
         deletedAt: null,
         sucursalId: branchId,
-        empresaId: companyId,
+        sucursal: { empresaId: companyId },
       },
     },
     select: {
       id: true,
       usuarioId: true,
       estado: true,
+      fechaApertura: true,
     },
   })
 
@@ -1411,17 +1977,22 @@ export async function getCashCounts(request: FastifyRequest, query: CashCountsQu
       caja: {
         deletedAt: null,
         sucursalId: branchId,
-        empresaId: companyId,
+        sucursal: { empresaId: companyId },
       },
     },
     select: {
       id: true,
+      usuarioId: true,
     },
   })
 
   if (!opening) {
     throw createHttpError(404, 'Apertura de caja no encontrada.')
   }
+
+  // Un cajero no puede consultar los arqueos de la apertura de otro cajero de la
+  // misma sucursal.
+  await assertCashOpeningReadAccess(request, opening)
 
   const rows = await prisma.arqueoCaja.findMany({
     where: {

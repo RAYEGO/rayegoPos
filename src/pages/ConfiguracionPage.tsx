@@ -3,17 +3,16 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useFieldArray, useForm } from 'react-hook-form'
 import { z } from 'zod'
 import {
+  BadgeCheck,
   Building2,
-  Database,
   Download,
   GitBranch,
-  Globe2,
   ImageUp,
-  MoreHorizontal,
   Package,
   Plus,
   RefreshCcw,
-  Server,
+  Search,
+  Settings2,
   Trash2,
   Upload,
   Wrench,
@@ -31,13 +30,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -50,14 +42,17 @@ import { AuthorizationGate } from '@/components/auth/AuthorizationGate'
 import { branchesService } from '@/services/branchesService'
 import { implementationService } from '@/services/implementationService'
 import { companyService } from '@/services/companyService'
+import { documentLookupService } from '@/services/documentLookupService'
 import { productsService } from '@/services/productsService'
-import { systemService, getEnvironmentBadge, type SystemEnvironment } from '@/services/systemService'
+import { systemService, type EnvironmentMode } from '@/services/systemService'
 import { rtService } from '@/services/rtService'
 import type { InitialInventoryLoadRow } from '@/types/implementation'
 import type { CreateProductPayload, ProductCatalogItem } from '@/types/products'
 import type { Branch } from '@/types/settings'
 import type { TipoEquipo, TipoServicio } from '@/types/rayegotech'
 import { formatImplementationMessage, IMPLEMENTATION_MESSAGES } from '@/modules/implementation/messages'
+import { ConfiguracionPlataformaPage } from '@/pages/ConfiguracionPlataformaPage'
+import { CompanyPlanUsagePanel } from '@/components/settings/CompanyPlanUsagePanel'
 import { useAuth } from '@/hooks/useAuth'
 import { useAuthorization } from '@/hooks/useAuthorization'
 import { useBusinessFeatures } from '@/hooks/useBusinessFeatures'
@@ -103,28 +98,6 @@ function getApiErrorMessage(error: unknown) {
   }
 
   return 'No fue posible completar la operación.'
-}
-
-function EnvironmentBadge({ mode }: { mode: SystemEnvironment['environment'] }) {
-  const badge = getEnvironmentBadge(mode)
-  const kindToStyles: Record<(typeof badge)['kind'], string> = {
-    dev: 'bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300',
-    prod: 'bg-rose-500/10 text-rose-700 ring-1 ring-rose-500/30 dark:text-rose-300',
-    other: 'bg-amber-500/10 text-amber-700 ring-1 ring-amber-500/30 dark:text-amber-300',
-    unknown: 'bg-muted text-muted-foreground ring-1 ring-muted',
-  }
-  const kindToDot: Record<(typeof badge)['kind'], string> = {
-    dev: 'bg-emerald-500',
-    prod: 'bg-rose-500',
-    other: 'bg-amber-500',
-    unknown: 'bg-muted-foreground',
-  }
-  return (
-    <Badge className={`gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide ${kindToStyles[badge.kind]}`}>
-      <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${kindToDot[badge.kind]}`} />
-      {badge.label}
-    </Badge>
-  )
 }
 
 function getLoadStatusVariant(status: string) {
@@ -269,11 +242,11 @@ const companyProfileSchema = z.object({
   telefono: nullableText(z.string().max(30).nullable().optional()),
   email: nullableText(z.string().email('Ingresa un correo válido.').max(150).nullable().optional()),
   moneda: z.string().min(3).max(3),
+  afectacionIgvVentasPorDefecto: z.enum(['GRAVADO', 'EXONERADO', 'INAFECTO']),
   igvPorDefecto: z
     .number()
     .min(0, 'El IGV debe estar entre 0 y 100.')
     .max(100, 'El IGV debe estar entre 0 y 100.'),
-  activo: z.boolean(),
 })
 
 type CompanyProfileFormValues = z.infer<typeof companyProfileSchema>
@@ -297,6 +270,11 @@ const branchFormSchema = z.object({
     .regex(/^[A-Z0-9_-]+$/i, 'Usa letras, números, guion bajo o guion.')
     .transform((value) => value.toUpperCase()),
   direccion: nullableText(z.string().max(255).nullable().optional()),
+  ubigeo: nullableText(z.string().regex(/^\d{6}$/, 'El ubigeo debe tener 6 dígitos.').nullable().optional()),
+  departamento: nullableText(z.string().max(80).nullable().optional()),
+  provincia: nullableText(z.string().max(80).nullable().optional()),
+  distrito: nullableText(z.string().max(80).nullable().optional()),
+  codigoLocalSunat: z.string().regex(/^\d{4}$/, 'Usa 4 dígitos, por ejemplo 0000.'),
   telefono: nullableText(z.string().max(30).nullable().optional()),
   email: z
     .string()
@@ -311,17 +289,12 @@ const branchFormSchema = z.object({
 
 const branchUpdateSchema = branchFormSchema
   .partial()
-  .omit({ codigo: true })
+  .omit({ codigo: true, activo: true })
   .extend({
     nombre: branchFormSchema.shape.nombre.optional(),
   })
 
 type BranchFormValues = z.infer<typeof branchFormSchema>
-
-const appSystemInfo = {
-  version: 'Rayego POS v1.0',
-  architecture: 'Multiempresa preparada',
-} as const
 
 function FieldError({ message }: { message?: string }) {
   if (!message) return null
@@ -329,11 +302,30 @@ function FieldError({ message }: { message?: string }) {
 }
 
 export function ConfiguracionPage() {
+  const authorization = useAuthorization()
+  if (authorization.hasAnyRole(['ADMIN_POS'])) return <ConfiguracionPlataformaPage />
+  return <ConfiguracionEmpresaPage />
+}
+
+function ConfiguracionEmpresaPage() {
   const { session } = useAuth()
   const authorization = useAuthorization()
+  const isPlatformAdmin = authorization.hasAnyRole(['ADMIN_POS'])
   const accessToken = session?.accessToken ?? ''
   const branchName = session?.user.branchName ?? ''
-  const canEditCompany = authorization.hasRole('ADMIN')
+  const canEditCompany = authorization.hasAnyRole([
+    'ADMIN',
+    'ADMIN_EMPRESA',
+    'ADMIN_BOTICA',
+    'ADMIN_SERVICIO_TECNICO',
+  ])
+  const canEditBranchInformation = authorization.hasAnyRole([
+    'ADMIN',
+    'ADMIN_EMPRESA',
+    'ADMIN_BOTICA',
+    'ADMIN_SERVICIO_TECNICO',
+  ])
+  const canViewPlanUsage = authorization.hasAnyRole(['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA'])
   const { isFeatureEnabled } = useBusinessFeatures()
   const hasEquiposTypesTab = isFeatureEnabled('config_tab_equipment_types')
   const hasServiceTypesTab = isFeatureEnabled('config_tab_service_types')
@@ -341,33 +333,15 @@ export function ConfiguracionPage() {
 
   const [activeTab, setActiveTab] = useState<
     | 'empresa'
+    | 'plan'
     | 'sucursales'
     | 'implementacion'
-    | 'entorno'
     | 'inventario'
     | 'herramientas'
     | 'rt-tipos-equipo'
     | 'rt-tipos-servicio'
     | 'rt-general'
   >('empresa')
-
-  useEffect(() => {
-    const tabAllowed: Record<typeof activeTab, boolean> = {
-      empresa: true,
-      sucursales: true,
-      implementacion: true,
-      entorno: true,
-      inventario: true,
-      herramientas: true,
-      'rt-tipos-equipo': hasEquiposTypesTab,
-      'rt-tipos-servicio': hasServiceTypesTab,
-      'rt-general': hasRTGeneralTab,
-    }
-    setActiveTab((prev) => (tabAllowed[prev] ? prev : 'empresa'))
-  }, [hasEquiposTypesTab, hasServiceTypesTab, hasRTGeneralTab])
-  const [environment, setEnvironment] = useState<SystemEnvironment | null>(null)
-  const [isEnvironmentLoading, setIsEnvironmentLoading] = useState(false)
-  const [environmentError, setEnvironmentError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loads, setLoads] = useState<InitialInventoryLoadRow[]>([])
@@ -385,16 +359,15 @@ export function ConfiguracionPage() {
     errorDetails: string[]
   } | null>(null)
   const [company, setCompany] = useState<CompanyProfile | null>(null)
+  const [deploymentEnvironment, setDeploymentEnvironment] = useState<EnvironmentMode>('unknown')
   const [companyError, setCompanyError] = useState<string | null>(null)
   const [isCompanyLoading, setIsCompanyLoading] = useState(false)
   const [isCompanySubmitting, setIsCompanySubmitting] = useState(false)
+  const [isCompanyRucLookup, setIsCompanyRucLookup] = useState(false)
   const [isCompanyLogoUploading, setIsCompanyLogoUploading] = useState(false)
   const [purgeDialogOpen, setPurgeDialogOpen] = useState(false)
   const [purgeConfirmText, setPurgeConfirmText] = useState('')
   const [isPurging, setIsPurging] = useState(false)
-  const [productionDialogOpen, setProductionDialogOpen] = useState(false)
-  const [productionConfirmText, setProductionConfirmText] = useState('')
-  const [isSettingProduction, setIsSettingProduction] = useState(false)
 
   const [branches, setBranches] = useState<Branch[]>([])
   const [isBranchesLoading, setIsBranchesLoading] = useState(false)
@@ -478,6 +451,11 @@ export function ConfiguracionPage() {
       nombre: '',
       codigo: '',
       direccion: null,
+      ubigeo: null,
+      departamento: null,
+      provincia: null,
+      distrito: null,
+      codigoLocalSunat: '0000',
       telefono: null,
       email: null,
       activo: true,
@@ -486,7 +464,7 @@ export function ConfiguracionPage() {
   })
 
   const companyForm = useForm<CompanyProfileFormValues>({
-    resolver: zodResolver(companyProfileSchema),
+    resolver: zodResolver(companyProfileSchema) as never,
     defaultValues: {
       logoUrl: null,
       razonSocial: '',
@@ -496,8 +474,8 @@ export function ConfiguracionPage() {
       telefono: '',
       email: '',
       moneda: 'PEN',
+      afectacionIgvVentasPorDefecto: 'GRAVADO',
       igvPorDefecto: 18,
-      activo: true,
     },
   })
 
@@ -530,6 +508,19 @@ export function ConfiguracionPage() {
     }
   }
 
+  async function loadDeploymentEnvironment() {
+    if (!accessToken) {
+      setDeploymentEnvironment('unknown')
+      return
+    }
+    try {
+      const response = await systemService.getEnvironmentMode({ accessToken })
+      setDeploymentEnvironment(response.environment)
+    } catch {
+      setDeploymentEnvironment('unknown')
+    }
+  }
+
   function mapCompanyToFormValues(value: CompanyProfile): CompanyProfileFormValues {
     return {
       logoUrl: value.logoUrl,
@@ -540,8 +531,8 @@ export function ConfiguracionPage() {
       telefono: value.telefono ?? '',
       email: value.email ?? '',
       moneda: value.moneda ?? 'PEN',
+      afectacionIgvVentasPorDefecto: value.afectacionIgvVentasPorDefecto ?? 'GRAVADO',
       igvPorDefecto: value.igvPorDefecto ?? 18,
-      activo: value.activo ?? true,
     }
   }
 
@@ -568,6 +559,41 @@ export function ConfiguracionPage() {
     }
   }
 
+  async function verifyCompanyRuc() {
+    const ruc = companyForm.getValues('ruc').trim()
+    if (!/^\d{11}$/.test(ruc)) {
+      toast.error('Ingresa un RUC de 11 dígitos para verificarlo.')
+      return
+    }
+    setIsCompanyRucLookup(true)
+    try {
+      const response = await documentLookupService.lookup(accessToken, ruc)
+      if (!response.found) {
+        toast.error(response.reason === 'EXTERNAL_ERROR'
+          ? 'No se pudo verificar ahora. Puedes completar los datos fiscales manualmente.'
+          : 'No se encontraron datos para ese RUC. Puedes completar los datos fiscales manualmente.')
+        return
+      }
+      const result = response.cliente
+      if (result.tipoDocumento !== 'RUC') {
+        toast.error('La consulta no devolvió datos de RUC. Completa los datos fiscales manualmente.')
+        return
+      }
+      if (result.razonSocial) companyForm.setValue('razonSocial', result.razonSocial, { shouldDirty: true, shouldValidate: true })
+      if (result.direccion) companyForm.setValue('direccionFiscal', result.direccion, { shouldDirty: true, shouldValidate: true })
+      const estado = result.estado?.trim().toUpperCase() ?? ''
+      const condicion = result.condicion?.trim().toUpperCase() ?? ''
+      const requiresReview = (estado && !estado.includes('ACTIVO')) || (condicion && !condicion.includes('HABIDO'))
+      const details = [result.estado && `Estado: ${result.estado}`, result.condicion && `Condición: ${result.condicion}`].filter(Boolean).join(' · ')
+      if (requiresReview) toast.warning(`RUC encontrado; revisa su estado antes de emitir.${details ? ` ${details}` : ''}`)
+      else toast.success(`RUC verificado. Revisa razón social y domicilio antes de guardar.${details ? ` ${details}` : ''}`)
+    } catch (error) {
+      toast.error(error instanceof Error ? `${error.message}. Puedes completar los datos fiscales manualmente.` : 'No se pudo verificar el RUC. Puedes completar los datos fiscales manualmente.')
+    } finally {
+      setIsCompanyRucLookup(false)
+    }
+  }
+
   async function loadBranches(options?: { silent?: boolean }) {
     if (!accessToken) return
     if (options?.silent) {
@@ -588,24 +614,6 @@ export function ConfiguracionPage() {
     } finally {
       setIsBranchesLoading(false)
       setIsBranchesRefreshing(false)
-    }
-  }
-
-  async function loadEnvironment() {
-    if (!accessToken) return
-    setIsEnvironmentLoading(true)
-    setEnvironmentError(null)
-    try {
-      const env = await systemService.getEnvironment({ accessToken })
-      setEnvironment(env)
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        await handleUnauthorized()
-        return
-      }
-      setEnvironmentError(getApiErrorMessage(err))
-    } finally {
-      setIsEnvironmentLoading(false)
     }
   }
 
@@ -717,10 +725,11 @@ export function ConfiguracionPage() {
     void loadInitialInventoryLoads()
     void loadCompanyProfile()
     void loadBranches()
-    void loadEnvironment()
-    void loadTiposEquipo()
-    void loadTiposServicio()
-  }, [accessToken])
+    void loadDeploymentEnvironment()
+    // Catálogos de Servicio Técnico: solo si el tipo de empresa los habilita.
+    if (hasEquiposTypesTab) void loadTiposEquipo()
+    if (hasServiceTypesTab) void loadTiposServicio()
+  }, [accessToken, hasEquiposTypesTab, hasServiceTypesTab])
 
   useEffect(() => {
     let cancelled = false
@@ -783,25 +792,18 @@ export function ConfiguracionPage() {
     }
   }
 
-  function openCreateBranchPanel() {
-    setSelectedBranch(null)
-    branchForm.reset({
-      nombre: '',
-      codigo: '',
-      direccion: null,
-      telefono: null,
-      email: null,
-      activo: true,
-    })
-    setIsBranchPanelOpen(true)
-  }
-
   function openEditBranchPanel(branch: Branch) {
+    if (!canEditBranchInformation) return
     setSelectedBranch(branch)
     branchForm.reset({
       nombre: branch.nombre,
       codigo: branch.codigo,
       direccion: branch.direccion ?? null,
+      ubigeo: branch.ubigeo ?? null,
+      departamento: branch.departamento ?? null,
+      provincia: branch.provincia ?? null,
+      distrito: branch.distrito ?? null,
+      codigoLocalSunat: branch.codigoLocalSunat ?? '0000',
       telefono: branch.telefono ?? null,
       email: branch.email ?? null,
       activo: branch.activo,
@@ -818,23 +820,18 @@ export function ConfiguracionPage() {
         const payload = {
           nombre: typedValues.nombre,
           direccion: (typedValues.direccion ?? null) as string | null,
+          ubigeo: (typedValues.ubigeo ?? null) as string | null,
+          departamento: (typedValues.departamento ?? null) as string | null,
+          provincia: (typedValues.provincia ?? null) as string | null,
+          distrito: (typedValues.distrito ?? null) as string | null,
+          codigoLocalSunat: typedValues.codigoLocalSunat,
           telefono: (typedValues.telefono ?? null) as string | null,
           email: typedValues.email ?? null,
-          activo: typedValues.activo ?? true,
         }
         const updated = await branchesService.update(accessToken, selectedBranch.id, payload)
         toast.success(`Sucursal "${updated.nombre}" actualizada.`)
       } else {
-        const payload = {
-          nombre: typedValues.nombre,
-          codigo: typedValues.codigo,
-          direccion: (typedValues.direccion ?? null) as string | null,
-          telefono: (typedValues.telefono ?? null) as string | null,
-          email: typedValues.email ?? null,
-          activo: typedValues.activo ?? true,
-        }
-        const created = await branchesService.create(accessToken, payload)
-        toast.success(`Sucursal "${created.nombre}" creada correctamente.`)
+        throw new Error('La creación de sucursales se realiza desde Admin POS.')
       }
       setIsBranchPanelOpen(false)
       setSelectedBranch(null)
@@ -850,25 +847,6 @@ export function ConfiguracionPage() {
     }
   }
 
-  async function handleToggleBranchStatus(branch: Branch) {
-    if (!accessToken) return
-    try {
-      const updated = await branchesService.toggleStatus(accessToken, branch.id)
-      toast.success(
-        updated.activo
-          ? `Sucursal "${updated.nombre}" activada.`
-          : `Sucursal "${updated.nombre}" desactivada.`,
-      )
-      await loadBranches({ silent: true })
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        await handleUnauthorized()
-        return
-      }
-      toast.error(getApiErrorMessage(err))
-    }
-  }
-
   const totals = useMemo(() => {
     const values = initialInventoryForm.getValues()
     const products = new Set(values.items.map((item) => item.productoId).filter(Boolean))
@@ -880,9 +858,25 @@ export function ConfiguracionPage() {
   }, [initialInventoryForm])
 
   const isImplementationMode = company?.operationMode === 'IMPLEMENTACION'
+  const canUseImplementationTools = deploymentEnvironment === 'development' && isImplementationMode
+
+  useEffect(() => {
+    const tabAllowed: Record<typeof activeTab, boolean> = {
+      empresa: true,
+      plan: canViewPlanUsage,
+      sucursales: true,
+      implementacion: !isPlatformAdmin,
+      inventario: !isPlatformAdmin,
+      herramientas: canUseImplementationTools,
+      'rt-tipos-equipo': hasEquiposTypesTab,
+      'rt-tipos-servicio': hasServiceTypesTab,
+      'rt-general': hasRTGeneralTab,
+    }
+    setActiveTab((prev) => (tabAllowed[prev] ? prev : 'empresa'))
+  }, [canUseImplementationTools, hasEquiposTypesTab, hasServiceTypesTab, hasRTGeneralTab, isPlatformAdmin])
 
   async function handlePurgeTestData() {
-    if (!accessToken) return
+    if (!accessToken || !canUseImplementationTools) return
     setIsPurging(true)
     try {
       const response = await implementationService.purgeTestData(accessToken, {
@@ -900,26 +894,6 @@ export function ConfiguracionPage() {
       toast.error(getApiErrorMessage(err))
     } finally {
       setIsPurging(false)
-    }
-  }
-
-  async function handleSetProductionMode() {
-    if (!accessToken) return
-    setIsSettingProduction(true)
-    try {
-      const response = await companyService.setOperationModeProduction(accessToken)
-      setCompany(response.company)
-      toast.success('La empresa fue marcada como PRODUCCIÓN.')
-      setProductionDialogOpen(false)
-      setProductionConfirmText('')
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        await handleUnauthorized()
-        return
-      }
-      toast.error(getApiErrorMessage(err))
-    } finally {
-      setIsSettingProduction(false)
     }
   }
 
@@ -982,29 +956,27 @@ export function ConfiguracionPage() {
       totalPages = response.pagination.totalPages
 
       for (const product of response.items) {
-        const presentations = product.packaging.presentations.filter(
-          (entry) => entry.factorToBase && entry.factorToBase > 0,
+        const purchasePresentation = product.packaging.presentations.find(
+          (entry) => entry.id === product.packaging.purchasePresentationId && Boolean(entry.factorToBase && entry.factorToBase > 0),
         )
 
-        if (!presentations.length) {
+        if (!purchasePresentation) {
           skipped.push({ sku: product.sku, name: product.name })
           continue
         }
 
-        for (const presentation of presentations) {
-          lines.push(
-            [
-              escapeCsv(product.sku),
-              escapeCsv(product.name),
-              escapeCsv(presentation.name),
-              String(presentation.factorToBase),
-              '',
-              '',
-              '',
-              '',
-            ].join(','),
-          )
-        }
+        lines.push(
+          [
+            escapeCsv(product.sku),
+            escapeCsv(product.name),
+            escapeCsv(purchasePresentation.name),
+            String(purchasePresentation.factorToBase),
+            '',
+            '',
+            '',
+            '',
+          ].join(','),
+        )
       }
 
       page += 1
@@ -1256,6 +1228,22 @@ export function ConfiguracionPage() {
   }
 
   function buildProductCatalogTemplate() {
+    const packagingHeaders = Array.from({ length: 4 }, (_, index) => {
+      const step = index + 1
+      return [
+        `presentacion${step}`,
+        `permiteCompra${step}`,
+        `permiteVenta${step}`,
+        `precioVenta${step}`,
+        `cantidadEquivalencia${step}`,
+      ]
+    }).flat()
+    const packagingExample = [
+      'Caja', 'SI', 'NO', '', '10',
+      'Blíster', 'NO', 'SI', '9.00', '10',
+      'Cápsula', 'NO', 'SI', '1.00', '',
+      '', '', '', '', '',
+    ]
     return [
       [
         'sku',
@@ -1265,17 +1253,14 @@ export function ConfiguracionPage() {
         'laboratorio',
         'tipoComercial',
         'principioActivo',
-        'presentacion',
         'unidadNombre',
         'unidadSimbolo',
-        'precioVenta',
-        'costoReferencia',
         'requiereReceta',
         'esControlado',
         'descripcion',
         'concentracion',
         'registroSanitario',
-        'observaciones',
+        ...packagingHeaders,
       ],
       [
         'EJEMPLO-AMOX-500MG',
@@ -1285,69 +1270,64 @@ export function ConfiguracionPage() {
         'LABORATORIO FARMA S.A.',
         'Genérico',
         'Amoxicilina',
-        'Cápsulas',
         'Cápsula',
         'cap',
-        '2.50',
-        '0.90',
         'SI',
         'NO',
-        'Antibiótico betalactámico de amplio espectro. Unidad base = 1 Cápsula. 1 Blíster = 12 cápsulas · 1 Caja = 10 Blísteres · 1 Caja = 120 cápsulas (equivalencias / cadena de empaque se configuran luego en el módulo Productos).',
+        'Antibiótico betalactámico de amplio espectro. Unidad base = 1 cápsula. 1 blíster = 10 cápsulas · 1 caja = 10 blísteres · 1 caja = 100 cápsulas.',
         '500 mg',
         'RS-PER-2026-0012345',
-        'EJEMPLO - NO IMPORTAR. Esta fila se excluye automáticamente al importar. Eliminar o editar para usar como plantilla real.',
+        ...packagingExample,
       ],
     ]
   }
 
   function buildProductCatalogInstructions() {
     return [
-      ['HOJA DE INSTRUCCIONES — Importación Masiva de Productos (Catálogo Maestro)'],
+      ['HOJA DE INSTRUCCIONES — Productos y presentaciones de empaque'],
       [],
-      ['⚠️ ANTES DE EMPEZAR'],
-      ['1. La hoja "Productos" contiene la plantilla a llenar. La Fila 2 es un EJEMPLO — nunca se importa.'],
-      ['2. Las presentaciones y equivalencias (blíster/caja/fraco) NO se importan en esta plantilla.'],
-      ['   Se configuran manualmente en el módulo Productos después de crear el catálogo.'],
-      ['3. Esta importación crea SOLAMENTE el catálogo maestro. No crea stock ni lotes.'],
-      ['   Para cargar stock inicial usar el CSV "Carga inicial de inventario".'],
-      ['4. Los maestros Tipos Comerciales y Principios Activos NO se crean automáticamente.'],
-      ['   Deben existir primero en: Configuración → Centro de Maestros → Productos.'],
+      ['ANTES DE EMPEZAR'],
+      ['1. Completa la hoja "Productos". La fila 2 es un ejemplo y se omite al importar.'],
+      ['2. Cada fila representa un producto y admite hasta 4 presentaciones, en orden de mayor a menor.'],
+      ['3. La importación crea el catálogo y la cadena de empaque. No crea stock, lotes ni movimientos.'],
+      ['4. Para registrar existencias usa por separado la opción "Carga inicial de inventario".'],
+      ['5. Categorías, laboratorios, presentaciones y unidades se crean si aún no existen.'],
+      ['6. Tipo comercial y principio activo deben existir previamente en el Centro de Maestros.'],
+      ['7. El costo del stock inicial se registra después, junto con el lote y su vencimiento.'],
       [],
-      ['📋 COLUMNAS Y DESCRIPCIÓN'],
+      ['COLUMNAS GENERALES'],
       ['COLUMNA', 'REQUI?', 'FORMATO', 'DESCRIPCIÓN Y EJEMPLO'],
-      ['sku', '✅ SI', 'texto ÚNICO uppercase', 'Código interno del producto. No se puede repetir. Ej: AMOX-500-CAP'],
+      ['sku', '✅ SI', 'texto ÚNICO', 'Código interno que solicita la importación masiva. No se puede repetir. Ej: AMOX-500-CAP'],
       ['codigoBarras', '— opcional', 'texto numérico', 'Código EAN-13 / GTIN si lo tiene. Dejar vacío si no.'],
       ['nombre', '✅ SI', 'texto', 'Nombre del producto como aparecerá en la venta. Ej: Amoxicilina 500 mg'],
       ['categoria', '✅ SI', 'texto', 'Nombre de la categoría. Se crea automáticamente si no existe. Ej: ANTIBIÓTICOS'],
       ['laboratorio', '— opcional', 'texto', 'Nombre del laboratorio. Se crea automáticamente si no existe.'],
       ['tipoComercial', '✅ SI', 'texto (exacto)', 'Nombre exacto registrado en maestro Tipos Comerciales. Ej: Genérico / Marca / Similar'],
       ['principioActivo', '✅ SI', 'texto (exacto)', 'Nombre exacto registrado en maestro Principios Activos. Ej: Amoxicilina'],
-      ['presentacion', '✅ SI', 'texto', 'Cómo se presenta (forma farmacéutica). Se crea auto. Ej: Cápsulas / Tabletas / Jarabe'],
       ['unidadNombre', '✅ SI', 'texto', 'Unidad base de conteo. Se crea auto. Ej: Cápsula / Tableta / Mililitro / Unidad'],
       ['unidadSimbolo', '✅ SI', 'texto corto', 'Símbolo / abreviatura de la unidad. Ej: cap / tab / ml / und'],
-      ['precioVenta', '✅ SI', 'número decimal', 'Precio al público en soles (S/). Usa punto decimal. Ej: 2.50'],
-      ['costoReferencia', '✅ SI', 'número decimal', 'Costo de referencia (costo compra estimado). S/ con punto decimal. Ej: 0.90'],
       ['requiereReceta', '✅ SI', 'SI / NO', '¿Requiere receta médica para vender? Valores válidos: SI / NO / 1 / 0 / VERDADERO / FALSO'],
       ['esControlado', '✅ SI', 'SI / NO', '¿Producto de control especial (CIS, antibiótico controlado)? Valores válidos = mismas reglas que requiereReceta.'],
       ['descripcion', '— opcional', 'texto', 'Texto libre que aparece en la ficha del producto.'],
       ['concentracion', '— opcional', 'texto', 'Concentración del principio activo. Ej: 500 mg / 250 mg / 120 ml'],
       ['registroSanitario', '— opcional', 'texto', 'Número de registro sanitario de DIGEMID/MINSA si corresponde.'],
-      ['observaciones', '— opcional', 'texto', 'Notas internas sobre el producto.'],
       [],
-      ['🧪 EJEMPLO CONCEPTUAL DE PRESENTACIONES / EQUIVALENCIAS (para configurar a mano luego)'],
-      ['Producto: Amoxicilina 500 mg · Unidad base = Cápsula'],
-      ['1 Blíster = 12 Cápsulas'],
-      ['1 Caja = 10 Blísteres'],
-      ['Resultado final: 1 Caja = 120 Cápsulas (unidades base).'],
+      ['PRESENTACIONES DE EMPAQUE (repite el bloque 1–4)'],
+      ['presentacionN', 'Nombre exacto o nuevo nombre del empaque. Ordena de mayor a menor y deja espacios vacíos al final.'],
+      ['permiteCompraN', 'SI/NO. Al menos una debe ser SI; la primera presentación debe ser la de compra.'],
+      ['permiteVentaN', 'SI/NO. Al menos una debe ser SI.'],
+      ['precioVentaN', 'Precio en soles si permiteVentaN=SI; déjalo vacío si no se vende.'],
+      ['cantidadEquivalenciaN', 'Unidades de la siguiente presentación. Entero mayor que cero; vacío solo en el último paso.'],
+      ['La última presentación es la unidad base. unidadNombre y unidadSimbolo describen esa unidad.'],
+      ['Ejemplo: Caja (compra) → 10 blísteres; Blíster (venta) → 10 cápsulas; Cápsula (venta/base).'],
       [],
-      ['💡 REGLAS DE VALIDACIÓN'],
-      ['• El SKU no puede repetirse dentro del archivo ni con un producto ya existente en el sistema.'],
-      ['• Precios y costos aceptan mínimo 0.00. No aceptan moneda ni texto.'],
-      ['• Unidad: si ingresas nombre + símbolo nuevos, el sistema los crea en el maestro.'],
-      ['• Presentación: nombre es formato de presentación (Cápsulas, Tabletas, Jarabe, etc.).'],
-      ['• Equivalencias (Blíster ↔ Caja ↔ Unidad) NO están en esta plantilla: configúralas luego en Editar Producto.'],
-      ['• Campos marcados como "opcionales" se pueden dejar vacíos.'],
-      ['• Si una fila tiene el texto "EJEMPLO - NO IMPORTAR" en observaciones, nombre o sku se OMITIRÁ siempre.'],
+      ['VALIDACIONES'],
+      ['• SKU único y obligatorio. Debe coincidir con el identificador que se usará en Productos.'],
+      ['• Cada producto requiere al menos una presentación de compra y una de venta.'],
+      ['• Cada presentación habilitada para venta requiere precio. Usa números decimales sin texto ni símbolo S/.'],
+      ['• Evita repetir una presentación en dos pasos del mismo producto.'],
+      ['• Marca SI o NO en los permisos de cada presentación que llenes.'],
+      ['• La fila de ejemplo se omite automáticamente por su SKU y nombre.'],
     ]
   }
 
@@ -1374,12 +1354,11 @@ export function ConfiguracionPage() {
     URL.revokeObjectURL(url)
   }
 
-  function normalizeBoolean(value: string) {
-    const normalized = value.trim().toUpperCase()
-    const withoutAccent = normalized.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    if (!withoutAccent) return false
-    if (['1', 'SI', 'S', 'TRUE', 'VERDADERO', 'YES'].includes(withoutAccent)) return true
-    return false
+  function parseBooleanCell(value: string): boolean | null {
+    const normalized = value.trim().toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    if (['1', 'SI', 'S', 'TRUE', 'VERDADERO', 'YES'].includes(normalized)) return true
+    if (['0', 'NO', 'N', 'FALSE', 'FALSO'].includes(normalized)) return false
+    return null
   }
 
   function normalizeMasterKey(value: string) {
@@ -1389,12 +1368,11 @@ export function ConfiguracionPage() {
   function isExampleNoImportRow(entry: {
     sku: string
     nombre: string
-    observaciones: string
   }) {
     const marker = 'EJEMPLO - NO IMPORTAR'
     const check = (v: string) =>
       v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().includes(marker)
-    return check(entry.sku) || check(entry.nombre) || check(entry.observaciones)
+    return check(entry.sku) || check(entry.nombre)
   }
 
   function normalizeCell(value: unknown) {
@@ -1410,17 +1388,13 @@ export function ConfiguracionPage() {
       'categoria',
       'laboratorio',
       'principioactivo',
-      'presentacion',
       'unidadnombre',
       'unidadsimbolo',
-      'precioventa',
-      'costoreferencia',
       'requierereceta',
       'escontrolado',
       'descripcion',
       'concentracion',
       'registrosanitario',
-      'observaciones',
     ]
 
     const hasCommercialTypeHeader =
@@ -1428,6 +1402,22 @@ export function ConfiguracionPage() {
     const missing = expectedHeaders.filter((header) => !headers.includes(header))
     if (!hasCommercialTypeHeader) {
       missing.push('tipocomercial')
+    }
+    const hasPackagingColumns = headers.includes('presentacion1')
+    if (hasPackagingColumns) {
+      for (let step = 1; step <= 4; step += 1) {
+        for (const header of [
+          `presentacion${step}`,
+          `permitecompra${step}`,
+          `permiteventa${step}`,
+          `precioventa${step}`,
+          `cantidadequivalencia${step}`,
+        ]) {
+          if (!headers.includes(header)) missing.push(header)
+        }
+      }
+    } else if (!headers.includes('presentacion')) {
+      missing.push('presentacion1 (o presentacion para plantillas antiguas)')
     }
     if (missing.length) {
       throw new Error(`Faltan columnas en el archivo: ${missing.join(', ')}`)
@@ -1458,6 +1448,34 @@ export function ConfiguracionPage() {
       .slice(1)
       .map((cols, rowIndex) => {
         const get = (key: string) => normalizeCell(cols[headerIndex[key]])
+        const packagingSlots = Array.from({ length: 4 }, (_, index) => {
+          const step = index + 1
+          return {
+            presentacion: get(`presentacion${step}`),
+            permiteCompra: get(`permitecompra${step}`),
+            permiteVenta: get(`permiteventa${step}`),
+            precioVenta: get(`precioventa${step}`),
+            cantidadEquivalencia: get(`cantidadequivalencia${step}`),
+          }
+        })
+        const firstEmptyPackagingIndex = packagingSlots.findIndex((entry) => entry.presentacion === '')
+        const packagingHasGap = firstEmptyPackagingIndex >= 0 && packagingSlots
+          .slice(firstEmptyPackagingIndex + 1)
+          .some((entry) => Object.values(entry).some((value) => value !== ''))
+        const packagingRows = packagingSlots.filter((entry) => Object.values(entry).some((value) => value !== ''))
+        const legacyPresentation = get('presentacion')
+        const packaging = packagingRows.length > 0
+          ? packagingRows
+          : legacyPresentation
+            ? [{
+                presentacion: legacyPresentation,
+                permiteCompra: 'SI',
+                permiteVenta: 'SI',
+                precioVenta: get('precioventa'),
+                cantidadEquivalencia: '',
+              }]
+            : []
+
         return {
           row: rowIndex + 2,
           sku: get('sku'),
@@ -1467,17 +1485,16 @@ export function ConfiguracionPage() {
           laboratorio: get('laboratorio'),
           tipoMedicamento: get('tipocomercial') || get('tipomedicamento'),
           principioActivo: get('principioactivo'),
-          presentacion: get('presentacion'),
+          presentacionesEmpaque: packaging,
+          presentacionesEmpaqueConHueco: packagingHasGap,
           unidadNombre: get('unidadnombre'),
           unidadSimbolo: get('unidadsimbolo'),
           precioVenta: get('precioventa'),
-          costoReferencia: get('costoreferencia'),
           requiereReceta: get('requierereceta'),
           esControlado: get('escontrolado'),
           descripcion: get('descripcion'),
           concentracion: get('concentracion'),
           registroSanitario: get('registrosanitario'),
-          observaciones: get('observaciones'),
         }
       })
       .filter((entry) =>
@@ -1564,7 +1581,7 @@ export function ConfiguracionPage() {
 
           const rawSku = row.sku.trim()
           if (!rawSku) {
-            skipped += 1
+            pushError(row.row, 'El SKU es obligatorio. Usa un código único para el producto.')
             continue
           }
 
@@ -1754,56 +1771,108 @@ export function ConfiguracionPage() {
             continue
           }
 
-          const presentationName = row.presentacion.trim()
-          if (!presentationName) {
-            pushError(row.row, 'La presentación es obligatoria para configurar el empaque del producto.')
+          const packagingEntries = row.presentacionesEmpaque
+          if (row.presentacionesEmpaqueConHueco) {
+            pushError(row.row, 'Completa las presentaciones en orden y no dejes espacios vacíos entre ellas.')
+            continue
+          }
+          if (packagingEntries.length === 0) {
+            pushError(row.row, 'Agrega al menos una presentación de empaque.')
             continue
           }
 
-          const presentationKey = normalizeMasterKey(presentationName)
-          let presentation = presentationsByName.get(presentationKey) ?? null
-          if (!presentation) {
-            try {
-              const result = await productsService.createMasterPresentation(accessToken, {
-                nombre: presentationName,
-              })
-              const refreshed = await productsService.listMasterPresentations(accessToken)
-              refreshed.rows.forEach((entry) =>
-                presentationsByName.set(normalizeMasterKey(entry.nombre), entry),
-              )
-              presentation =
-                refreshed.rows.find((entry) => entry.id === result.id) ??
-                presentationsByName.get(presentationKey) ??
-                null
-            } catch (err) {
-              if (err instanceof ApiError && err.status === 409) {
+          const packaging = []
+          const presentationIds = new Set<string>()
+          let packagingError = false
+          for (let index = 0; index < packagingEntries.length; index += 1) {
+            const entry = packagingEntries[index]
+            const presentationName = entry.presentacion.trim()
+            if (!presentationName) {
+              pushError(row.row, 'Completa las presentaciones en orden, sin dejar espacios entre los pasos.')
+              packagingError = true
+              break
+            }
+            const purchaseFlag = parseBooleanCell(entry.permiteCompra)
+            const saleFlag = parseBooleanCell(entry.permiteVenta)
+            if (purchaseFlag === null || saleFlag === null) {
+              pushError(row.row, `Presentación ${index + 1}: completa permiteCompra y permiteVenta con SI o NO.`)
+              packagingError = true
+              break
+            }
+
+            const presentationKey = normalizeMasterKey(presentationName)
+            let presentation = presentationsByName.get(presentationKey) ?? null
+            if (!presentation) {
+              try {
+                const result = await productsService.createMasterPresentation(accessToken, { nombre: presentationName })
                 const refreshed = await productsService.listMasterPresentations(accessToken)
-                refreshed.rows.forEach((entry) =>
-                  presentationsByName.set(normalizeMasterKey(entry.nombre), entry),
-                )
-                presentation = presentationsByName.get(presentationKey) ?? null
-              } else {
-                throw err
+                refreshed.rows.forEach((master) => presentationsByName.set(normalizeMasterKey(master.nombre), master))
+                presentation = refreshed.rows.find((master) => master.id === result.id) ?? presentationsByName.get(presentationKey) ?? null
+              } catch (err) {
+                if (err instanceof ApiError && err.status === 409) {
+                  const refreshed = await productsService.listMasterPresentations(accessToken)
+                  refreshed.rows.forEach((master) => presentationsByName.set(normalizeMasterKey(master.nombre), master))
+                  presentation = presentationsByName.get(presentationKey) ?? null
+                } else {
+                  throw err
+                }
               }
             }
-          }
+            if (!presentation) {
+              pushError(row.row, IMPLEMENTATION_MESSAGES.PRESENTATION_NOT_FOUND)
+              packagingError = true
+              break
+            }
+            if (presentationIds.has(presentation.id)) {
+              pushError(row.row, 'No repitas una presentación dentro de la cadena de empaque.')
+              packagingError = true
+              break
+            }
+            presentationIds.add(presentation.id)
 
-          if (!presentation) {
-            pushError(row.row, IMPLEMENTATION_MESSAGES.PRESENTATION_NOT_FOUND)
+            let salePrice: number | undefined
+            if (saleFlag) {
+              salePrice = Number(entry.precioVenta)
+              if (entry.precioVenta.trim() === '' || !Number.isFinite(salePrice) || salePrice < 0) {
+                pushError(row.row, `Presentación ${index + 1}: el precio de venta debe ser un número mayor o igual a 0.`)
+                packagingError = true
+                break
+              }
+            }
+
+            const isLast = index === packagingEntries.length - 1
+            let quantity: number | undefined
+            if (!isLast) {
+              quantity = Number(entry.cantidadEquivalencia)
+              if (entry.cantidadEquivalencia.trim() === '' || !Number.isInteger(quantity) || quantity <= 0) {
+                pushError(row.row, `Presentación ${index + 1}: indica un entero positivo en cantidadEquivalencia.`)
+                packagingError = true
+                break
+              }
+            }
+            packaging.push({
+              presentacionId: presentation.id,
+              permiteCompra: purchaseFlag,
+              permiteVenta: saleFlag,
+              ...(saleFlag ? { precioVenta: salePrice } : {}),
+              ...(quantity !== undefined ? { cantidad: quantity } : {}),
+            })
+          }
+          if (packagingError) continue
+
+          if (!packaging[0]?.permiteCompra || !packaging.some((entry) => entry.permiteCompra)) {
+            pushError(row.row, 'La primera presentación debe ser la presentación de compra y estar habilitada para compra.')
+            continue
+          }
+          if (!packaging.some((entry) => entry.permiteVenta)) {
+            pushError(row.row, 'Habilita al menos una presentación para venta.')
             continue
           }
 
-          const presentationId = presentation.id
-
-          const price = Number(row.precioVenta)
-          if (!Number.isFinite(price) || price < 0) {
-            pushError(row.row, IMPLEMENTATION_MESSAGES.INVALID_PRICE)
-            continue
-          }
-
-          const refCost = Number(row.costoReferencia)
-          if (!Number.isFinite(refCost) || refCost < 0) {
-            pushError(row.row, IMPLEMENTATION_MESSAGES.INVALID_COST)
+          const requiresPrescription = parseBooleanCell(row.requiereReceta)
+          const isControlled = parseBooleanCell(row.esControlado)
+          if (requiresPrescription === null || isControlled === null) {
+            pushError(row.row, 'Completa requiereReceta y esControlado con SI o NO.')
             continue
           }
 
@@ -1812,19 +1881,8 @@ export function ConfiguracionPage() {
             laboratorioId: labId,
             tipoComercialId: medicationType.id,
             principioActivoId: activePrinciple.id,
-            presentacionId: presentationId,
             unidadMedidaId: unit.id,
-            compraPresentacionId: presentationId,
-            basePresentacionId: presentationId,
-            presentacionesEmpaque: [
-              {
-                presentacionId: presentationId,
-                permiteCompra: true,
-                permiteVenta: true,
-                precioVenta: price,
-              },
-            ],
-            conversionesEmpaque: [],
+            cadenaEmpaque: packaging,
             sku,
             ...(row.codigoBarras?.trim() ? { codigoBarras: row.codigoBarras.trim() } : {}),
             nombre: productName,
@@ -1833,10 +1891,8 @@ export function ConfiguracionPage() {
             ...(row.registroSanitario?.trim()
               ? { registroSanitario: row.registroSanitario.trim() }
               : {}),
-            requiereReceta: normalizeBoolean(row.requiereReceta),
-            esControlado: normalizeBoolean(row.esControlado),
-            costoReferencia: refCost,
-            ...(row.observaciones?.trim() ? { observaciones: row.observaciones.trim() } : {}),
+            requiereReceta: requiresPrescription,
+            esControlado: isControlled,
           }
 
           await productsService.create(accessToken, payload)
@@ -1944,7 +2000,7 @@ export function ConfiguracionPage() {
       })
 
       setCompany(response.company)
-      companyForm.reset(mapCompanyToFormValues(response.company))
+      companyForm.setValue('logoUrl', response.company.logoUrl, { shouldDirty: false })
       toast.success('Logo actualizado correctamente.')
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -1966,7 +2022,7 @@ export function ConfiguracionPage() {
     try {
       const response = await companyService.deleteLogo(accessToken)
       setCompany(response.company)
-      companyForm.reset(mapCompanyToFormValues(response.company))
+      companyForm.setValue('logoUrl', response.company.logoUrl, { shouldDirty: false })
       toast.success('Logo eliminado correctamente.')
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -1983,39 +2039,53 @@ export function ConfiguracionPage() {
   const companyLogoUrl = typeof companyLogoValue === 'string' ? companyLogoValue : null
 
   return (
-    <div className="space-y-4 p-4">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-xl font-bold text-foreground">Configuración</h1>
-        <p className="text-sm text-muted-foreground">
-          Ajustes administrativos y herramientas de implementación.
-        </p>
-      </div>
+    <div className="mx-auto w-full max-w-[1600px] space-y-5 px-3 py-4 sm:px-5 lg:px-6">
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card p-4 shadow-sm sm:p-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#1A4B6E]/10 text-[#1A4B6E]">
+            <Settings2 className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">Configuración</h1>
+            <p className="text-sm text-muted-foreground">Administra los datos y parámetros operativos del sistema.</p>
+          </div>
+        </div>
+      </header>
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as any)}>
-        <TabsList>
-          <TabsTrigger value="empresa">Empresa</TabsTrigger>
-          <TabsTrigger value="sucursales">Sucursales</TabsTrigger>
-          <TabsTrigger value="implementacion">Implementación</TabsTrigger>
-          <TabsTrigger value="entorno">Entorno</TabsTrigger>
-          <TabsTrigger value="inventario">
-            <Package className="mr-1 h-4 w-4" /> Inventario
+        <TabsList className="flex h-auto w-full justify-start gap-1 overflow-x-auto rounded-xl border border-border/70 bg-muted/30 p-2 sm:w-fit">
+          <TabsTrigger value="empresa" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <Building2 className="h-4 w-4" />Empresa
           </TabsTrigger>
-          <TabsTrigger value="herramientas" disabled={!company || !isImplementationMode}>
-            Herramientas del sistema
+          {canViewPlanUsage ? <TabsTrigger value="plan" className="min-h-10 shrink-0 gap-2 rounded-lg px-4"><BadgeCheck className="h-4 w-4" />Plan y uso</TabsTrigger> : null}
+          <TabsTrigger value="sucursales" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <GitBranch className="h-4 w-4" />Sucursales
           </TabsTrigger>
+          {!isPlatformAdmin ? <TabsTrigger value="implementacion" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <Upload className="h-4 w-4" />Implementación
+          </TabsTrigger> : null}
+          {!isPlatformAdmin ? <TabsTrigger value="inventario" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <Package className="h-4 w-4" />Inventario
+          </TabsTrigger> : null}
+          {canUseImplementationTools ? (
+            <TabsTrigger value="herramientas" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+              <Wrench className="h-4 w-4" />
+              Herramientas del sistema
+            </TabsTrigger>
+          ) : null}
           {hasEquiposTypesTab ? (
-            <TabsTrigger value="rt-tipos-equipo">
-              <Wrench className="mr-1 h-4 w-4" /> Tipos de equipo
+            <TabsTrigger value="rt-tipos-equipo" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+              <Wrench className="h-4 w-4" />Tipos de equipo
             </TabsTrigger>
           ) : null}
           {hasServiceTypesTab ? (
-            <TabsTrigger value="rt-tipos-servicio">
-              <Wrench className="mr-1 h-4 w-4" /> Tipos de servicio
+            <TabsTrigger value="rt-tipos-servicio" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+              <Wrench className="h-4 w-4" />Tipos de servicio
             </TabsTrigger>
           ) : null}
           {hasRTGeneralTab ? (
-            <TabsTrigger value="rt-general">
-              <Wrench className="mr-1 h-4 w-4" /> Servicio Técnico
+            <TabsTrigger value="rt-general" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+              <Wrench className="h-4 w-4" />Servicio Técnico
             </TabsTrigger>
           ) : null}
         </TabsList>
@@ -2141,7 +2211,7 @@ export function ConfiguracionPage() {
                     <label className="text-sm font-medium text-foreground" htmlFor="razonSocial">
                       Razón social
                     </label>
-                    <Input id="razonSocial" {...companyForm.register('razonSocial')} />
+                    <Input id="razonSocial" disabled={!canEditCompany || isCompanySubmitting} {...companyForm.register('razonSocial')} />
                     <FieldError message={companyForm.formState.errors.razonSocial?.message} />
                   </div>
 
@@ -2149,7 +2219,7 @@ export function ConfiguracionPage() {
                     <label className="text-sm font-medium text-foreground" htmlFor="nombreComercial">
                       Nombre comercial
                     </label>
-                    <Input id="nombreComercial" {...companyForm.register('nombreComercial')} />
+                    <Input id="nombreComercial" disabled={!canEditCompany || isCompanySubmitting} {...companyForm.register('nombreComercial')} />
                     <FieldError message={companyForm.formState.errors.nombreComercial?.message as string | undefined} />
                   </div>
 
@@ -2157,7 +2227,10 @@ export function ConfiguracionPage() {
                     <label className="text-sm font-medium text-foreground" htmlFor="ruc">
                       RUC
                     </label>
-                    <Input id="ruc" inputMode="numeric" {...companyForm.register('ruc')} />
+                    <div className="flex gap-2">
+                      <Input id="ruc" inputMode="numeric" maxLength={11} disabled={!canEditCompany || isCompanySubmitting} {...companyForm.register('ruc')} />
+                      <Button type="button" variant="outline" className="shrink-0" onClick={() => void verifyCompanyRuc()} disabled={!canEditCompany || isCompanySubmitting || isCompanyRucLookup}><Search className="h-4 w-4" />{isCompanyRucLookup ? 'Consultando…' : 'Verificar RUC'}</Button>
+                    </div>
                     <FieldError message={companyForm.formState.errors.ruc?.message} />
                   </div>
                 </CardContent>
@@ -2173,21 +2246,21 @@ export function ConfiguracionPage() {
                     <label className="text-sm font-medium text-foreground" htmlFor="direccionFiscal">
                       Dirección fiscal
                     </label>
-                    <Input id="direccionFiscal" {...companyForm.register('direccionFiscal')} />
+                    <Input id="direccionFiscal" disabled={!canEditCompany || isCompanySubmitting} {...companyForm.register('direccionFiscal')} />
                     <FieldError message={companyForm.formState.errors.direccionFiscal?.message as string | undefined} />
                   </div>
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground" htmlFor="telefono">
                       Teléfono
                     </label>
-                    <Input id="telefono" {...companyForm.register('telefono')} />
+                    <Input id="telefono" disabled={!canEditCompany || isCompanySubmitting} {...companyForm.register('telefono')} />
                     <FieldError message={companyForm.formState.errors.telefono?.message as string | undefined} />
                   </div>
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground" htmlFor="email">
                       Correo electrónico
                     </label>
-                    <Input id="email" type="email" {...companyForm.register('email')} />
+                    <Input id="email" type="email" disabled={!canEditCompany || isCompanySubmitting} {...companyForm.register('email')} />
                     <FieldError message={companyForm.formState.errors.email?.message as string | undefined} />
                   </div>
                 </CardContent>
@@ -2199,13 +2272,44 @@ export function ConfiguracionPage() {
                   <CardDescription>Parámetros base para la operación.</CardDescription>
                 </CardHeader>
                 <CardContent className="grid gap-4 md:grid-cols-2">
+                  <div className="space-y-2 md:col-span-2">
+                    <p className="text-sm font-medium text-foreground">Afectación IGV predeterminada para ventas</p>
+                    <p className="text-xs text-muted-foreground">
+                      Se usará al agregar productos al carrito. El cajero puede cambiarla en cada línea antes de cobrar.
+                    </p>
+                    <Controller
+                      control={companyForm.control}
+                      name="afectacionIgvVentasPorDefecto"
+                      render={({ field }) => (
+                        <div className="flex flex-wrap gap-2" role="group" aria-label="Afectación IGV predeterminada para ventas">
+                          {([
+                            ['EXONERADO', 'Exonerado'],
+                            ['INAFECTO', 'Inafecto'],
+                            ['GRAVADO', 'Gravado'],
+                          ] as const).map(([value, label]) => (
+                            <Button
+                              key={value}
+                              type="button"
+                              variant={field.value === value ? 'primary' : 'outline'}
+                              className={field.value === value ? 'border-primary' : 'border-border'}
+                              aria-pressed={field.value === value}
+                              disabled={!canEditCompany || isCompanySubmitting}
+                              onClick={() => field.onChange(value)}
+                            >
+                              {label}
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    />
+                  </div>
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground">Moneda</label>
                     <Controller
                       control={companyForm.control}
                       name="moneda"
                       render={({ field }) => (
-                        <Select value={field.value} onValueChange={field.onChange}>
+                        <Select value={field.value} onValueChange={field.onChange} disabled={!canEditCompany || isCompanySubmitting}>
                           <SelectTrigger>
                             <SelectValue placeholder="Selecciona una moneda" />
                           </SelectTrigger>
@@ -2223,7 +2327,7 @@ export function ConfiguracionPage() {
 
                   <div className="space-y-2">
                     <label className="text-sm font-medium text-foreground" htmlFor="igvPorDefecto">
-                      IGV por defecto (%)
+                      Tasa IGV (%) cuando esté gravado
                     </label>
                     <Input
                       id="igvPorDefecto"
@@ -2232,98 +2336,27 @@ export function ConfiguracionPage() {
                       inputMode="decimal"
                       min={0}
                       max={100}
+                      disabled={!canEditCompany || isCompanySubmitting}
                       {...companyForm.register('igvPorDefecto', { valueAsNumber: true })}
                     />
                     <FieldError message={companyForm.formState.errors.igvPorDefecto?.message} />
                   </div>
 
-                  <div className="flex items-center justify-between rounded-xl border p-4 md:col-span-2">
-                    <div>
-                      <p className="text-sm font-medium text-foreground">Empresa activa</p>
-                      <p className="text-xs text-muted-foreground">
-                        Al desactivar la empresa, ningún usuario podrá iniciar sesión hasta que vuelva a activarse.
-                      </p>
-                    </div>
-                    <Controller
-                      control={companyForm.control}
-                      name="activo"
-                      render={({ field }) => (
-                        <Switch checked={field.value} onCheckedChange={field.onChange} />
-                      )}
-                    />
-                  </div>
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader>
-                  <CardTitle>Preparado para SaaS</CardTitle>
-                  <CardDescription>Información informativa de solo lectura.</CardDescription>
-                </CardHeader>
-                <CardContent className="grid gap-4 md:grid-cols-2">
-                  <div className="rounded-xl border p-4">
-                    <p className="text-xs font-medium text-muted-foreground">Fecha de creación</p>
-                    <p className="mt-1 text-sm font-medium text-foreground">
-                      {company?.createdAt ? formatDateTime(company.createdAt) : '—'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border p-4">
-                    <p className="text-xs font-medium text-muted-foreground">Última actualización</p>
-                    <p className="mt-1 text-sm font-medium text-foreground">
-                      {company?.updatedAt ? formatDateTime(company.updatedAt) : '—'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-dashed p-4 md:col-span-2">
-                    <p className="text-sm font-medium text-foreground">Plan contratado</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Disponible cuando Rayego POS opere como SaaS.
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-dashed p-4 md:col-span-2">
-                    <p className="text-sm font-medium text-foreground">Estado de suscripción</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Disponible en futuras versiones SaaS.
-                    </p>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle>Información del sistema</CardTitle>
-                  <CardDescription>Datos informativos para soporte técnico.</CardDescription>
-                </CardHeader>
-                <CardContent className="grid gap-4 md:grid-cols-2">
-                  <div className="rounded-xl border p-4">
-                    <p className="text-xs font-medium text-muted-foreground">Empresa ID</p>
-                    <p className="mt-1 break-all text-sm font-medium text-foreground">
-                      {company?.id ?? '—'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border p-4">
-                    <p className="text-xs font-medium text-muted-foreground">Versión instalada</p>
-                    <p className="mt-1 text-sm font-medium text-foreground">
-                      {appSystemInfo.version}
-                    </p>
-                  </div>
-                  <div className="rounded-xl border p-4 md:col-span-2">
-                    <p className="text-xs font-medium text-muted-foreground">Arquitectura</p>
-                    <p className="mt-1 text-sm font-medium text-foreground">
-                      {appSystemInfo.architecture}
-                    </p>
-                  </div>
-                </CardContent>
-              </Card>
             </form>
           )}
         </TabsContent>
+
+        {canViewPlanUsage ? <TabsContent value="plan" className="space-y-4 pt-4"><CompanyPlanUsagePanel /></TabsContent> : null}
 
         <TabsContent value="sucursales" className="space-y-4 pt-4">
           <div className="flex flex-col gap-3 rounded-2xl border bg-card p-4 shadow-softSm sm:flex-row sm:items-start sm:justify-between">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-foreground">Sucursales</p>
               <p className="text-xs text-muted-foreground">
-                Administra las sucursales operativas de la empresa actual. Solo puedes ver y gestionar sucursales de la empresa de tu sesión.
+                Consulta las sucursales de esta empresa. Admin POS realiza las altas; aquí el administrador de botica actualiza los datos informativos. El estado es solo de consulta.
               </p>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
@@ -2338,14 +2371,10 @@ export function ConfiguracionPage() {
                 />
                 Actualizar
               </Button>
-              <Button type="button" onClick={openCreateBranchPanel} disabled={!accessToken}>
-                <Plus className="mr-2 h-4 w-4" />
-                Nueva sucursal
-              </Button>
             </div>
           </div>
 
-          <Card>
+          <Card className="border-border/70 shadow-sm">
             <CardContent className="p-0">
               {branchesError ? (
                 <div className="p-5 text-sm text-destructive">{branchesError}</div>
@@ -2354,7 +2383,7 @@ export function ConfiguracionPage() {
                   <Loader className="h-6 w-6" />
                 </div>
               ) : (
-                <Table>
+                <Table className="min-w-[820px]">
                   <TableHeader>
                     <TableRow>
                       <TableHead>Nombre</TableHead>
@@ -2363,7 +2392,7 @@ export function ConfiguracionPage() {
                       <TableHead>Teléfono</TableHead>
                       <TableHead>Estado</TableHead>
                       <TableHead className="w-[1%] whitespace-nowrap text-right">
-                        Acciones
+                        Datos
                       </TableHead>
                     </TableRow>
                   </TableHeader>
@@ -2410,30 +2439,16 @@ export function ConfiguracionPage() {
                           </TableCell>
                           <TableCell className="text-right">
                             <div className="flex items-center justify-end gap-2">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() => openEditBranchPanel(branch)}
-                              >
-                                Editar
-                              </Button>
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button type="button" variant="outline" size="sm">
-                                    <span className="sr-only">Más acciones</span>
-                                    <MoreHorizontal className="h-4 w-4" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
-                                  <DropdownMenuLabel>Acciones</DropdownMenuLabel>
-                                  <DropdownMenuItem
-                                    onSelect={() => void handleToggleBranchStatus(branch)}
-                                  >
-                                    {branch.activo ? 'Desactivar' : 'Activar'}
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
+                              {canEditBranchInformation ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => openEditBranchPanel(branch)}
+                                >
+                                  Editar datos
+                                </Button>
+                              ) : <span className="text-xs text-muted-foreground">Solo consulta</span>}
                             </div>
                           </TableCell>
                         </TableRow>
@@ -2775,112 +2790,6 @@ export function ConfiguracionPage() {
         </TabsContent>
         ) : null}
 
-        <TabsContent value="entorno" className="space-y-4 pt-4">
-          <Card>
-            <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-              <div className="space-y-1">
-                <CardTitle>Diagnóstico del entorno</CardTitle>
-                <CardDescription>
-                  Información segura del API y la base de datos a la que está conectado Rayego POS en este momento.
-                  Útil para evitar confundir entornos de desarrollo y producción.
-                </CardDescription>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => void loadEnvironment()}
-                  disabled={isEnvironmentLoading}
-                >
-                  <RefreshCcw className={`mr-2 h-4 w-4 ${isEnvironmentLoading ? 'animate-spin' : ''}`} />
-                  {isEnvironmentLoading ? 'Actualizando…' : 'Actualizar'}
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {environmentError ? (
-                <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-                  {environmentError}
-                </div>
-              ) : isEnvironmentLoading && !environment ? (
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {Array.from({ length: 5 }).map((_, i) => (
-                    <div key={i} className="rounded-xl border p-4">
-                      <div className="h-3 w-20 rounded bg-muted" />
-                      <div className="mt-3 h-5 w-40 rounded bg-muted" />
-                    </div>
-                  ))}
-                </div>
-              ) : environment ? (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  <div className="rounded-xl border p-4">
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <Globe2 className="h-3.5 w-3.5" />
-                      Entorno
-                    </div>
-                    <div className="mt-3 flex items-center gap-2">
-                      <EnvironmentBadge mode={environment.environment} />
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border p-4">
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <Server className="h-3.5 w-3.5" />
-                      API
-                    </div>
-                    <div className="mt-3 text-sm font-semibold text-foreground">{environment.api}</div>
-                  </div>
-
-                  <div className="rounded-xl border p-4">
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <Database className="h-3.5 w-3.5" />
-                      Base de datos
-                    </div>
-                    <div className="mt-3 text-sm font-semibold text-foreground">{environment.database}</div>
-                  </div>
-
-                  <div className="rounded-xl border p-4">
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <GitBranch className="h-3.5 w-3.5" />
-                      Rama
-                    </div>
-                    <div className="mt-3 text-sm font-semibold text-foreground">
-                      {environment.branch ? (
-                        <span className="inline-flex items-center rounded-md bg-muted px-2 py-1 font-mono text-xs">
-                          {environment.branch}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border p-4 sm:col-span-2 lg:col-span-1">
-                    <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                      <Database className="h-3.5 w-3.5" />
-                      Estado BD
-                    </div>
-                    <div className="mt-3 flex items-center gap-2">
-                      <span
-                        aria-hidden
-                        className={`inline-block h-2.5 w-2.5 rounded-full ${environment.databaseConnected ? 'bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.12)]' : 'bg-rose-500 shadow-[0_0_0_4px_rgba(244,63,94,0.12)] animate-pulse'}`}
-                      />
-                      <span className="text-sm font-semibold text-foreground">
-                        {environment.databaseConnected ? 'Conectada' : 'No conectada'}
-                      </span>
-                      {!environment.databaseConnected ? (
-                        <span className="text-xs text-muted-foreground">
-                          (revisa credenciales o conexión de Railway)
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                </div>
-              ) : null}
-            </CardContent>
-          </Card>
-          </TabsContent>
-
         <TabsContent value="inventario" className="space-y-4 pt-4">
             <AuthorizationGate permission="configuracion.read">
             <Card>
@@ -3179,42 +3088,9 @@ export function ConfiguracionPage() {
           </AuthorizationGate>
           </TabsContent>
 
+        {canUseImplementationTools ? (
         <TabsContent value="herramientas" className="space-y-4 pt-4">
-          <Card>
-            <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-              <div className="space-y-1">
-                <CardTitle>Modo del sistema</CardTitle>
-                <CardDescription>
-                  Las herramientas de implementación solo están disponibles antes de iniciar la operación real.
-                </CardDescription>
-              </div>
-              <Badge variant={isImplementationMode ? 'outline' : 'success'}>
-                {company?.operationMode ?? 'IMPLEMENTACION'}
-              </Badge>
-            </CardHeader>
-            <CardContent>
-              {isImplementationMode ? (
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-sm text-muted-foreground">
-                    Cuando confirmes PRODUCCIÓN, las herramientas de implementación quedarán deshabilitadas.
-                  </p>
-                  <Button
-                    type="button"
-                    variant="danger"
-                    onClick={() => setProductionDialogOpen(true)}
-                    disabled={!company || isSettingProduction}
-                  >
-                    {isSettingProduction ? <Loader className="mr-2 h-4 w-4" /> : null}
-                    Pasar a PRODUCCIÓN
-                  </Button>
-                </div>
-              ) : (
-                <div className="rounded-xl border bg-muted/20 p-4 text-sm text-muted-foreground">
-                  La empresa ya se encuentra en modo PRODUCCIÓN. Las herramientas de implementación están deshabilitadas.
-                </div>
-              )}
-            </CardContent>
-          </Card>
+
 
           <Card>
             <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -3228,7 +3104,7 @@ export function ConfiguracionPage() {
                 type="button"
                 variant="danger"
                 onClick={() => setPurgeDialogOpen(true)}
-                disabled={!isImplementationMode || isPurging}
+                disabled={!canUseImplementationTools || isPurging}
               >
                 {isPurging ? <Loader className="mr-2 h-4 w-4" /> : <Trash2 className="mr-2 h-4 w-4" />}
                 Eliminar datos de prueba
@@ -3263,16 +3139,18 @@ export function ConfiguracionPage() {
                 <Input value={purgeConfirmText} onChange={(event) => setPurgeConfirmText(event.target.value)} />
               </div>
               <DialogFooter className="gap-2 sm:gap-0">
-                <Button type="button" variant="outline" onClick={() => setPurgeDialogOpen(false)} disabled={isPurging}>
+                <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 px-4" onClick={() => setPurgeDialogOpen(false)} disabled={isPurging}>
                   Cancelar
                 </Button>
                 <Button
                   type="button"
                   variant="danger"
+                  size="sm"
+                  className="h-auto min-h-9 border border-destructive px-4"
                   onClick={() => void handlePurgeTestData()}
                   disabled={
                     isPurging ||
-                    !isImplementationMode ||
+                    !canUseImplementationTools ||
                     purgeConfirmText.trim().toUpperCase() !== 'ELIMINAR'
                   }
                 >
@@ -3283,55 +3161,9 @@ export function ConfiguracionPage() {
             </DialogContent>
           </Dialog>
 
-          <Dialog
-            open={productionDialogOpen}
-            onOpenChange={(open) => {
-              setProductionDialogOpen(open)
-              if (!open) setProductionConfirmText('')
-            }}
-          >
-            <DialogContent className="sm:max-w-lg">
-              <DialogHeader>
-                <DialogTitle>Pasar a PRODUCCIÓN</DialogTitle>
-                <DialogDescription className="whitespace-pre-line">
-                  Esta acción deshabilita las herramientas de implementación para evitar eliminaciones accidentales.
-                  {'\n\n'}
-                  Escribe PRODUCCION para confirmar.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-2">
-                <p className="text-xs font-medium text-muted-foreground">Confirmación</p>
-                <Input
-                  value={productionConfirmText}
-                  onChange={(event) => setProductionConfirmText(event.target.value)}
-                />
-              </div>
-              <DialogFooter className="gap-2 sm:gap-0">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setProductionDialogOpen(false)}
-                  disabled={isSettingProduction}
-                >
-                  Cancelar
-                </Button>
-                <Button
-                  type="button"
-                  variant="danger"
-                  onClick={() => void handleSetProductionMode()}
-                  disabled={
-                    isSettingProduction ||
-                    !isImplementationMode ||
-                    productionConfirmText.trim().toUpperCase() !== 'PRODUCCION'
-                  }
-                >
-                  {isSettingProduction ? <Loader className="mr-2 h-4 w-4" /> : null}
-                  Confirmar PRODUCCIÓN
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+
         </TabsContent>
+        ) : null}
 
         <TabsContent value="implementacion" className="space-y-4 pt-4">
           <Card>
@@ -3343,12 +3175,12 @@ export function ConfiguracionPage() {
                   movimientos de inventario.
                 </CardDescription>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" onClick={() => downloadProductCatalogTemplate()}>
+              <div className="grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
+                <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 w-full whitespace-normal px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm" onClick={() => downloadProductCatalogTemplate()}>
                   <Download className="mr-2 h-4 w-4" />
                   Descargar plantilla Excel
                 </Button>
-                <Button type="button" onClick={() => setIsCatalogDrawerOpen(true)}>
+                <Button type="button" variant="success" size="sm" className="h-auto min-h-9 w-full whitespace-normal border border-emerald-800 px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm" onClick={() => setIsCatalogDrawerOpen(true)}>
                   <Upload className="mr-2 h-4 w-4" />
                   Importar catálogo
                 </Button>
@@ -3396,13 +3228,13 @@ export function ConfiguracionPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">Plantilla e importación</CardTitle>
                       <CardDescription>
-                        La plantilla incluye configuración de empaque y crea categorías, laboratorios, tipos de
-                        medicamento, presentaciones y unidades si no existen.
+                        Importa los datos que utilizas al registrar el producto: ficha, permisos de compra y venta,
+                        precios y equivalencias de hasta cuatro presentaciones. No registra stock.
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-3">
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        <Button type="button" variant="outline" onClick={() => downloadProductCatalogTemplate()}>
+                      <div className="grid gap-2 sm:flex sm:flex-wrap">
+                        <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 w-full whitespace-normal px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm" onClick={() => downloadProductCatalogTemplate()}>
                           <Download className="mr-2 h-4 w-4" />
                           Descargar plantilla Excel
                         </Button>
@@ -3420,6 +3252,9 @@ export function ConfiguracionPage() {
                         />
                         <Button
                           type="button"
+                          variant="success"
+                          size="sm"
+                          className="h-auto min-h-9 w-full whitespace-normal border border-emerald-800 px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm"
                           disabled={isCatalogImporting}
                           onClick={() => catalogCsvInputRef.current?.click()}
                         >
@@ -3451,7 +3286,7 @@ export function ConfiguracionPage() {
                 <div className="sticky bottom-0 border-t bg-background/95 p-4">
                   <div className="flex justify-end">
                     <SidePanelClose asChild>
-                      <Button type="button" variant="outline" disabled={isCatalogImporting}>
+                      <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 px-4" disabled={isCatalogImporting}>
                         Cerrar
                       </Button>
                     </SidePanelClose>
@@ -3470,12 +3305,12 @@ export function ConfiguracionPage() {
                   POS.
                 </CardDescription>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" onClick={() => void loadInitialInventoryLoads()}>
+              <div className="grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
+                <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 w-full whitespace-normal px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm" onClick={() => void loadInitialInventoryLoads()}>
                   <RefreshCcw className="mr-2 h-4 w-4" />
                   Actualizar
                 </Button>
-                <Button type="button" onClick={() => setIsDrawerOpen(true)}>
+                <Button type="button" variant="success" size="sm" className="h-auto min-h-9 w-full whitespace-normal border border-emerald-800 px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm" onClick={() => setIsDrawerOpen(true)}>
                   <Plus className="mr-2 h-4 w-4" />
                   Nueva carga
                 </Button>
@@ -3570,18 +3405,19 @@ export function ConfiguracionPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">Lotes a registrar</CardTitle>
                       <CardDescription>
-                        Esta operación no genera compras, proveedores ni documentos. Registra lotes y kardex como
-                        inventario inicial.
+                        Una fila por producto activo con su presentación de compra. Completa cantidad, lote, vencimiento y costo; esos datos son necesarios para la trazabilidad sanitaria.
                       </CardDescription>
-                      <div className="flex flex-wrap gap-2 pt-2">
+                      <div className="grid gap-2 pt-2 sm:flex sm:flex-wrap">
                         <Button
                           type="button"
                           variant="outline"
+                          size="sm"
+                          className="h-auto min-h-9 w-full whitespace-normal px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm"
                           disabled={isDownloadingInitialInventoryTemplate}
                           onClick={() => void downloadCsvTemplate()}
                         >
                           <Download className="mr-2 h-4 w-4" />
-                          Descargar plantilla CSV
+                          Descargar plantilla prellenada
                         </Button>
                         <input
                           ref={csvInputRef}
@@ -3596,7 +3432,9 @@ export function ConfiguracionPage() {
                         />
                         <Button
                           type="button"
-                          variant="outline"
+                          variant="success"
+                          size="sm"
+                          className="h-auto min-h-9 w-full whitespace-normal border border-emerald-800 px-3 py-2 text-xs leading-tight sm:w-auto sm:text-sm"
                           disabled={isImporting}
                           onClick={() => csvInputRef.current?.click()}
                         >
@@ -3777,6 +3615,8 @@ export function ConfiguracionPage() {
                       <Button
                         type="button"
                         variant="outline"
+                        size="sm"
+                        className="h-auto min-h-9 whitespace-normal px-3 py-2 text-xs leading-tight sm:text-sm"
                         onClick={() =>
                           appendItem({
                             productoId: '',
@@ -3803,11 +3643,11 @@ export function ConfiguracionPage() {
                     </div>
                     <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
                       <SidePanelClose asChild>
-                        <Button type="button" variant="outline" disabled={isSubmitting}>
+                        <Button type="button" variant="outline" size="sm" className="h-auto min-h-9 px-4" disabled={isSubmitting}>
                           Cancelar
                         </Button>
                       </SidePanelClose>
-                      <Button type="submit" disabled={isSubmitting}>
+                      <Button type="submit" variant="success" size="sm" className="h-auto min-h-9 whitespace-normal border border-emerald-800 px-4 py-2" disabled={isSubmitting}>
                         {isSubmitting ? <Loader className="mr-2 h-4 w-4" /> : null}
                         Registrar carga
                       </Button>
@@ -3830,6 +3670,11 @@ export function ConfiguracionPage() {
               nombre: '',
               codigo: '',
               direccion: null,
+              ubigeo: null,
+              departamento: null,
+              provincia: null,
+              distrito: null,
+              codigoLocalSunat: '0000',
               telefono: null,
               email: null,
               activo: true,
@@ -3915,6 +3760,18 @@ export function ConfiguracionPage() {
                     <FieldError message={branchForm.formState.errors.direccion?.message} />
                   </div>
 
+                  <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4 dark:border-sky-900 dark:bg-sky-950/20">
+                    <p className="text-sm font-semibold">Datos fiscales para comprobantes electrónicos</p>
+                    <p className="mt-1 text-xs text-muted-foreground">Completa la ubicación oficial de SUNAT de esta sucursal para emitir boletas y facturas.</p>
+                    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                      <div className="space-y-1.5"><label className="text-xs font-medium">Ubigeo (6 dígitos)</label><Input placeholder="120601" {...branchForm.register('ubigeo')} disabled={isBranchPanelSubmitting} /><FieldError message={branchForm.formState.errors.ubigeo?.message as string | undefined} /></div>
+                      <div className="space-y-1.5"><label className="text-xs font-medium">Código de local SUNAT</label><Input placeholder="0000" {...branchForm.register('codigoLocalSunat')} disabled={isBranchPanelSubmitting} /><FieldError message={branchForm.formState.errors.codigoLocalSunat?.message as string | undefined} /></div>
+                      <div className="space-y-1.5"><label className="text-xs font-medium">Departamento</label><Input placeholder="JUNÍN" {...branchForm.register('departamento')} disabled={isBranchPanelSubmitting} /><FieldError message={branchForm.formState.errors.departamento?.message as string | undefined} /></div>
+                      <div className="space-y-1.5"><label className="text-xs font-medium">Provincia</label><Input placeholder="SATIPO" {...branchForm.register('provincia')} disabled={isBranchPanelSubmitting} /><FieldError message={branchForm.formState.errors.provincia?.message as string | undefined} /></div>
+                      <div className="space-y-1.5 sm:col-span-2"><label className="text-xs font-medium">Distrito</label><Input placeholder="SATIPO" {...branchForm.register('distrito')} disabled={isBranchPanelSubmitting} /><FieldError message={branchForm.formState.errors.distrito?.message as string | undefined} /></div>
+                    </div>
+                  </div>
+
                   <div className="grid gap-4 md:grid-cols-2">
                     <div className="space-y-2">
                       <label className="text-sm font-medium">Teléfono</label>
@@ -3939,26 +3796,9 @@ export function ConfiguracionPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between gap-4 rounded-xl border bg-muted/20 p-4">
-                    <div className="space-y-0.5">
-                      <p className="text-sm font-semibold text-foreground">Estado</p>
-                      <p className="text-xs text-muted-foreground">
-                        Una sucursal inactiva no aparecerá como opción para nuevas operaciones
-                        ni al iniciar sesión, pero conserva su historial.
-                      </p>
-                    </div>
-                    <Controller
-                      control={branchForm.control}
-                      name="activo"
-                      render={({ field }) => (
-                        <Switch
-                          checked={Boolean(field.value)}
-                          onCheckedChange={(checked) => field.onChange(checked === true)}
-                          disabled={isBranchPanelSubmitting}
-                        />
-                      )}
-                    />
-                  </div>
+                  <p className="rounded-lg border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                    El estado de la sucursal se administra desde Admin POS. El historial se conserva.
+                  </p>
                 </div>
               </div>
             </div>

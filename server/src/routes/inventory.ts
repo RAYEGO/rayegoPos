@@ -1,4 +1,5 @@
-import { EstadoLote } from '@prisma/client'
+import { EstadoLote, TipoMovimientoInventario } from '@prisma/client'
+import { getInventoryMovements } from '../modules/inventory/inventoryMovements.service.js'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import {
@@ -11,7 +12,7 @@ import {
 const inventoryDashboardQuerySchema = z.object({
   search: z.string().optional(),
   status: z.nativeEnum(EstadoLote).optional(),
-  branchId: z.string().uuid().optional(),
+  branchId: z.union([z.string().uuid(), z.literal('ALL')]).optional(),
   productId: z.string().uuid().optional(),
 })
 
@@ -36,7 +37,7 @@ const adjustInventoryLotSchema = z.object({
   target: z.enum(['DISPONIBLE', 'RESERVADO', 'BLOQUEADO']),
   operation: z.enum(['SUMAR', 'RESTAR']),
   quantity: z.number().int().positive(),
-  observaciones: z.string().max(255).optional(),
+  observaciones: z.string().trim().min(3, 'Explica el motivo del ajuste.').max(255),
 })
 
 const transferInventoryLotSchema = z.object({
@@ -49,6 +50,15 @@ const transferInventoryLotSchema = z.object({
 })
 
 export async function inventoryRoutes(app: FastifyInstance) {
+  app.get('/movements', async (request) => {
+    const query = z.object({
+      branchId: z.union([z.string().uuid(), z.literal('ALL')]).optional(),
+      from: z.iso.date().optional(), to: z.iso.date().optional(), userId: z.string().uuid().optional(), productId: z.string().uuid().optional(),
+      type: z.union([z.nativeEnum(TipoMovimientoInventario), z.literal('INVENTARIO_INICIAL')]).optional(), search: z.string().max(200).optional(),
+      page: z.coerce.number().int().min(1).optional(), pageSize: z.coerce.number().int().min(1).max(100).optional(),
+    }).parse(request.query)
+    return getInventoryMovements(query, request)
+  })
   app.get('/dashboard', async (request) => {
     const query = inventoryDashboardQuerySchema.parse(request.query)
     return getInventoryDashboard(query, request)

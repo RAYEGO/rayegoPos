@@ -5,6 +5,7 @@
 // ==============================================================
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { requireBranchAuthContext } from '../lib/auth.js'
 import {
   listOrdenesServicio, getOrdenServicio, createOrdenServicio, cambiarEstadoOrden,
   asignarTecnicoOrden, crearVersionPresupuesto, aprobarPresupuestoCliente,
@@ -23,6 +24,24 @@ const FiltersOSList = z.object({
 }).strict().partial()
 
 export async function rtRoutes(app: FastifyInstance) {
+  // RayegoTech permanece fuera del flujo de Botica. La interfaz oculta estas
+  // funciones por tipo de empresa, pero el servidor también debe impedir su
+  // acceso directo por API. El contexto de autenticación se reutiliza después
+  // en los servicios mediante request.auth.
+  app.addHook('preHandler', async (request) => {
+    const auth = await requireBranchAuthContext(request)
+    const businessType = String(auth.companyTypeCode ?? '').trim().toUpperCase()
+    if (businessType !== 'SERVICIO_TECNICO' && businessType !== 'RAYEGOTECH') {
+      const error = new Error('Este módulo está reservado para empresas de servicio técnico.') as Error & {
+        statusCode: number
+        code: string
+      }
+      error.statusCode = 403
+      error.code = 'RT_MODULE_NOT_AVAILABLE'
+      throw error
+    }
+  })
+
   // ================ ORDENES SERVICIO ================
   app.get('/ordenes-servicio', async (req, _reply) => {
     const filters = FiltersOSList.parse(req.query || {}) as any

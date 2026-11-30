@@ -6,11 +6,14 @@ import { useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Building2,
+  CalendarClock,
+  ChevronLeft,
+  ChevronRight,
   Boxes,
   ChevronDown,
   History,
   Loader2,
-  PackagePlus,
   RefreshCcw,
   Search,
   ShieldAlert,
@@ -48,91 +51,24 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/hooks/useAuth'
+import { useAuthorization } from '@/hooks/useAuthorization'
+import { canViewCompanyInventory } from '@shared/inventoryAccess'
+import { InventoryMovementsCard } from '@/components/inventory/InventoryMovementsCard'
 import { useBusinessFeatures } from '@/hooks/useBusinessFeatures'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { inventoryService } from '@/services/inventoryService'
-import { productsService } from '@/services/productsService'
 import { rtService } from '@/services/rtService'
-import type { ProductStatus } from '@/types/products'
 import type { MovimientoInventarioRT, UsoServicioTecnico } from '@/types/rayegotech'
 import type {
   AdjustInventoryLotPayload,
-  CreateInventoryLotPayload,
   InventoryAdjustmentOperation,
   InventoryAdjustmentTarget,
   InventoryDashboardResponse,
   InventoryLotStatus,
-  InventoryMovementType,
   TransferInventoryLotPayload,
 } from '@/types/inventory'
 import { toast } from 'sonner'
-
-type LotProductOptionPresentation = {
-  id: string
-  name: string
-  isBase: boolean
-  allowsPurchase: boolean
-  allowsSale: boolean
-  salePrice: number | null
-  factorToBase: number | null
-}
-
-type LotProductOptionItem = {
-  id: string
-  name: string
-  sku: string
-  unitSymbol: string
-  status?: ProductStatus
-  packaging:
-    | {
-        basePresentationId: string | null
-        presentations: LotProductOptionPresentation[]
-      }
-    | null
-}
-
-const createLotSchema = z
-  .object({
-    productoId: z.string().uuid({ message: 'Selecciona un producto.' }),
-    proveedorId: z.string().optional(),
-    numeroLote: z.string().min(2, 'Ingresa un número de lote válido.').max(80),
-    fechaFabricacion: z.string().optional(),
-    fechaVencimiento: z.string().min(1, 'Selecciona la fecha de vencimiento.'),
-    costoUnitario: z.number().nonnegative('El costo unitario no puede ser negativo.'),
-    stockInicial: z.number().int().positive('El stock inicial debe ser mayor a 0.'),
-    stockReservado: z
-      .number()
-      .int()
-      .min(0, 'El stock reservado no puede ser negativo.'),
-    stockBloqueado: z
-      .number()
-      .int()
-      .min(0, 'El stock bloqueado no puede ser negativo.'),
-    almacen: z.string().max(120).optional(),
-    observaciones: z.string().max(255).optional(),
-  })
-  .superRefine((values, context) => {
-    if (values.stockReservado + values.stockBloqueado > values.stockInicial) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['stockReservado'],
-        message: 'Reservado + bloqueado no puede superar el stock inicial.',
-      })
-    }
-
-    if (
-      values.fechaFabricacion &&
-      values.fechaVencimiento &&
-      values.fechaFabricacion > values.fechaVencimiento
-    ) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['fechaFabricacion'],
-        message: 'La fecha de fabricación no puede ser posterior al vencimiento.',
-      })
-    }
-  })
 
 const adjustLotSchema = z.object({
   lotId: z.string().uuid({ message: 'Selecciona un lote.' }),
@@ -140,7 +76,7 @@ const adjustLotSchema = z.object({
   target: z.enum(['DISPONIBLE', 'RESERVADO', 'BLOQUEADO']),
   operation: z.enum(['SUMAR', 'RESTAR']),
   quantity: z.number().int().positive('Ingresa una cantidad mayor a 0.'),
-  observaciones: z.string().max(255).optional(),
+  observaciones: z.string().trim().min(3, 'Explica el motivo del ajuste (mínimo 3 caracteres).').max(255),
 })
 
 const transferLotSchema = z.object({
@@ -152,24 +88,9 @@ const transferLotSchema = z.object({
   observaciones: z.string().max(255).optional(),
 })
 
-type CreateLotFormValues = z.infer<typeof createLotSchema>
 type AdjustLotFormValues = z.infer<typeof adjustLotSchema>
 type TransferLotFormValues = z.infer<typeof transferLotSchema>
 type InventoryLotView = InventoryDashboardResponse['lots'][number]
-
-const defaultCreateFormValues: CreateLotFormValues = {
-  productoId: '',
-  proveedorId: '',
-  numeroLote: '',
-  fechaFabricacion: '',
-  fechaVencimiento: '',
-  costoUnitario: 0,
-  stockInicial: 0,
-  stockReservado: 0,
-  stockBloqueado: 0,
-  almacen: '',
-  observaciones: '',
-}
 
 const defaultAdjustFormValues: AdjustLotFormValues = {
   lotId: '',
@@ -238,20 +159,6 @@ function formatDate(value: string | null) {
   }).format(new Date(`${value}T00:00:00`))
 }
 
-function formatDateTime(value: string | null) {
-  if (!value) {
-    return 'Sin fecha'
-  }
-
-  return new Intl.DateTimeFormat('es-PE', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(value))
-}
-
 function parseDateValue(value: string | null | undefined) {
   if (!value) return 0
 
@@ -264,16 +171,6 @@ function getLotStatusVariant(status: InventoryLotStatus) {
   if (status === 'ACTIVO') return 'success'
   if (status === 'BLOQUEADO') return 'destructive'
   if (status === 'VENCIDO') return 'warning'
-  return 'outline'
-}
-
-function getMovementVariant(type: InventoryMovementType | 'INVENTARIO_INICIAL') {
-  if (type === 'INVENTARIO_INICIAL') return 'success'
-  if (type === 'ENTRADA') return 'success'
-  if (type === 'RESERVA') return 'warning'
-  if (type === 'AJUSTE') return 'destructive'
-  if (type === 'TRANSFERENCIA') return 'info'
-  if (type === 'LIBERACION') return 'info'
   return 'outline'
 }
 
@@ -355,177 +252,20 @@ function FieldError({ message }: { message?: string }) {
   return <p className="text-xs text-destructive">{message}</p>
 }
 
-function LotProductAutocomplete({
-  accessToken,
-  value,
-  onValueChange,
-  onProductSelected,
-  fallbackProducts,
-  inputKeySuffix,
-}: {
-  accessToken: string
-  value: string
-  onValueChange: (value: string) => void
-  onProductSelected?: (product: LotProductOptionItem) => void
-  fallbackProducts?: LotProductOptionItem[]
-  inputKeySuffix?: string
-}) {
-  const queryTextRef = useRef('')
-  const queryInputRef = useRef<HTMLInputElement>(null)
-  const [isOpen, setIsOpen] = useState(false)
-  const [isLoading, setIsLoading] = useState(false)
-  const [items, setItems] = useState<LotProductOptionItem[]>([])
-  const triggerSearchRef = useRef<() => void>(() => {})
-
-  useEffect(() => {
-    let handle: number | null = null
-    let cancelled = false
-
-    const run = () => {
-      const search = queryTextRef.current.trim()
-      if (!search || !accessToken) {
-        setItems([])
-        return
-      }
-
-      setIsLoading(true)
-      productsService
-        .list(accessToken, {
-          search,
-          status: 'ACTIVO',
-          page: 1,
-          pageSize: 12,
-          sortBy: 'name',
-          sortDir: 'asc',
-        })
-        .then((response) => {
-          if (cancelled) return
-          const subset: LotProductOptionItem[] = response.items.map((product) => ({
-            id: product.id,
-            name: product.name,
-            sku: product.sku,
-            unitSymbol: product.unitSymbol,
-            status: product.status,
-            packaging: product.packaging
-              ? {
-                  basePresentationId: product.packaging.basePresentationId,
-                  presentations: product.packaging.presentations.map((entry) => ({
-                    id: entry.id,
-                    name: entry.name,
-                    isBase: entry.isBase,
-                    allowsPurchase: entry.allowsPurchase,
-                    allowsSale: entry.allowsSale,
-                    salePrice: entry.salePrice,
-                    factorToBase: entry.factorToBase,
-                  })),
-                }
-              : null,
-          }))
-          setItems(subset)
-        })
-        .catch(() => {
-          if (!cancelled) setItems([])
-        })
-        .finally(() => {
-          if (!cancelled) setIsLoading(false)
-        })
-    }
-
-    triggerSearchRef.current = () => {
-      setIsOpen(true)
-      if (handle) window.clearTimeout(handle)
-      handle = window.setTimeout(() => {
-        if (!cancelled) run()
-      }, 250)
-    }
-
-    return () => {
-      cancelled = true
-      if (handle) window.clearTimeout(handle)
-    }
-  }, [accessToken])
-
-  useEffect(() => {
-    if (!value) {
-      return
-    }
-
-    const match =
-      items.find((product) => product.id === value) ??
-      fallbackProducts?.find((product) => product.id === value) ??
-      null
-
-    if (match) {
-      const display = `${match.name} · ${match.sku}`
-      queryTextRef.current = display
-      if (queryInputRef.current) queryInputRef.current.value = display
-      onProductSelected?.(match)
-    }
-  }, [fallbackProducts, items, onProductSelected, value])
-
-  return (
-    <div className="relative">
-      <Input
-        key={`lot-product-search-${inputKeySuffix ?? 'v1'}`}
-        ref={queryInputRef}
-        defaultValue={queryTextRef.current}
-        onInput={(event) => {
-          queryTextRef.current = event.currentTarget.value
-          triggerSearchRef.current()
-        }}
-        onFocus={() => setIsOpen(true)}
-        onBlur={() => window.setTimeout(() => setIsOpen(false), 160)}
-        placeholder="Buscar producto por nombre, código o SKU"
-      />
-      {isOpen ? (
-        <Card className="absolute z-50 mt-1 w-full overflow-hidden p-1 shadow-lg">
-          <div className="max-h-72 overflow-y-auto">
-            {isLoading ? (
-              <div className="flex items-center justify-center py-6">
-                <Loader className="h-6 w-6" />
-              </div>
-            ) : items.length === 0 ? (
-              <div className="px-3 py-2 text-sm text-muted-foreground">Sin resultados</div>
-            ) : (
-              items.map((product) => (
-                <button
-                  key={product.id}
-                  type="button"
-                  className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm hover:bg-muted/60"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    onValueChange(product.id)
-                    onProductSelected?.(product)
-                    const display = `${product.name} · ${product.sku}`
-                    queryTextRef.current = display
-                    if (queryInputRef.current) queryInputRef.current.value = display
-                    setIsOpen(false)
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate text-foreground">
-                    {product.name}
-                    <span className="text-muted-foreground"> · {product.sku}</span>
-                  </span>
-                  <Badge variant={(product.status ?? 'ACTIVO') === 'ACTIVO' ? 'success' : 'outline'}>
-                    {product.status ?? 'ACTIVO'}
-                  </Badge>
-                </button>
-              ))
-            )}
-          </div>
-        </Card>
-      ) : null}
-    </div>
-  )
-}
-
 export function InventarioPage() {
   const { session } = useAuth()
   const accessToken = session?.accessToken ?? ''
   const activeBranchId = session?.user.branchId ?? ''
   const activeBranchName = session?.user.branchName ?? ''
+  const authorization = useAuthorization()
+  const canManageInventory = authorization.can('inventario.manage')
+  const canConsolidateInventory = canViewCompanyInventory(authorization.roles)
+  const [inventoryBranchId, setInventoryBranchId] = useState(activeBranchId)
+  const [movementRevision, setMovementRevision] = useState(0)
+  const dashboardRequestRef = useRef(0)
   const { isFeatureEnabled } = useBusinessFeatures()
   const hasConsumoRTTab = isFeatureEnabled('inventory_tab_consumption_st')
+  useEffect(() => { setInventoryBranchId(activeBranchId) }, [activeBranchId])
   const [searchParams] = useSearchParams()
   const initialProductId = searchParams.get('productId')
   const initialTab = searchParams.get('tab')
@@ -534,8 +274,6 @@ export function InventarioPage() {
   const [statusFilter, setStatusFilter] = useState<'TODOS' | InventoryLotStatus>('TODOS')
   const [productFilter, setProductFilter] = useState(() => initialProductId ?? 'TODOS')
   const [usoServicioTecnicoFilter, setUsoServicioTecnicoFilter] = useState<'TODOS' | UsoServicioTecnico>('TODOS')
-  const lotCreateInputKeyRef = useRef(0)
-  const isCreateDialogPrev = useRef(false)
   type InventoryTab = 'lotes' | 'movimientos' | 'alertas' | 'consumo-rt'
   const INVENTORY_TABS: readonly InventoryTab[] = ['lotes', 'movimientos', 'alertas', 'consumo-rt']
   const resolvedInitialTab: InventoryTab = useMemo<InventoryTab>(() => {
@@ -559,7 +297,6 @@ export function InventarioPage() {
   const [dashboard, setDashboard] = useState<InventoryDashboardResponse>(emptyDashboard)
   const [isLoading, setIsLoading] = useState(true)
   const [dashboardError, setDashboardError] = useState<string | null>(null)
-  const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
   const [isAdjustDialogOpen, setIsAdjustDialogOpen] = useState(false)
   const [isTransferDialogOpen, setIsTransferDialogOpen] = useState(false)
   const [isMutating, setIsMutating] = useState(false)
@@ -571,12 +308,6 @@ export function InventarioPage() {
   const [movimientosRTLoading, setMovimientosRTLoading] = useState(false)
   const lotsPageSize = 8
   const isTransferEnabled = useMemo(() => false, [])
-  const isManualLotEnabled = useMemo(() => true, [])
-
-  const createForm = useForm<CreateLotFormValues>({
-    resolver: zodResolver(createLotSchema),
-    defaultValues: defaultCreateFormValues,
-  })
 
   const adjustForm = useForm<AdjustLotFormValues>({
     resolver: zodResolver(adjustLotSchema),
@@ -588,22 +319,12 @@ export function InventarioPage() {
     defaultValues: defaultTransferFormValues,
   })
 
-  const watchedStockInitial = createForm.watch('stockInicial')
-  const watchedReserved = createForm.watch('stockReservado')
-  const watchedBlocked = createForm.watch('stockBloqueado')
   const selectedAdjustLotId = adjustForm.watch('lotId')
   const adjustPresentationId = adjustForm.watch('presentacionId')
   const adjustTarget = adjustForm.watch('target')
   const adjustOperation = adjustForm.watch('operation')
   const adjustQuantity = adjustForm.watch('quantity')
   const selectedTransferLotId = transferForm.watch('lotId')
-
-  const availablePreview = Math.max(
-    0,
-    Number(watchedStockInitial || 0) -
-      Number(watchedReserved || 0) -
-      Number(watchedBlocked || 0),
-  )
 
   const selectedAdjustLot = useMemo(
     () => dashboard.lots.find((lot) => lot.id === selectedAdjustLotId),
@@ -645,12 +366,6 @@ export function InventarioPage() {
     [adjustFactorToBase, adjustOperation, adjustQuantity, adjustTarget, selectedAdjustLot],
   )
 
-  const createWarehouseSuggestions = useMemo(() => {
-    return dashboard.options.warehouses.filter(
-      (warehouse) => warehouse.branchId === activeBranchId,
-    )
-  }, [activeBranchId, dashboard.options.warehouses])
-
   const transferWarehouseSuggestions = useMemo(() => {
     const selectedBranchId = transferForm.watch('destinationBranchId')
 
@@ -686,13 +401,13 @@ export function InventarioPage() {
         }
         if (statusFilter !== 'TODOS' && lot.status !== statusFilter) return false
         if (productFilter !== 'TODOS' && lot.productId !== productFilter) return false
-        if (usoServicioTecnicoFilter !== 'TODOS' && (lot as any).productoUsoServicioTecnico !== usoServicioTecnicoFilter) return false
+        if (hasConsumoRTTab && usoServicioTecnicoFilter !== 'TODOS' && lot.productoUsoServicioTecnico !== usoServicioTecnicoFilter) return false
         return true
       })
       .sort(
         (a, b) => parseDateValue(b.receivedAt) - parseDateValue(a.receivedAt),
       )
-  }, [dashboard.lots, search, statusFilter, productFilter, usoServicioTecnicoFilter])
+  }, [dashboard.lots, search, statusFilter, productFilter, usoServicioTecnicoFilter, hasConsumoRTTab])
   const lotOptions = useMemo<SearchableOption[]>(
     () =>
       sortedLots.map((lot) => ({
@@ -716,16 +431,19 @@ export function InventarioPage() {
 
     setIsLoading(true)
     setDashboardError(null)
+    const requestId = ++dashboardRequestRef.current
 
     try {
       const response = await inventoryService.getDashboard(accessToken, {
+        branchId: inventoryBranchId || undefined,
         search,
         status: statusFilter === 'TODOS' ? undefined : statusFilter,
         productId: productFilter === 'TODOS' ? undefined : productFilter,
       })
 
-      setDashboard(response)
+      if (requestId === dashboardRequestRef.current) setDashboard(response)
     } catch (error) {
+      if (requestId !== dashboardRequestRef.current) return
       if (error instanceof ApiError && error.status === 401) {
         await handleUnauthorized()
         return
@@ -734,7 +452,7 @@ export function InventarioPage() {
       setDashboardError(getApiErrorMessage(error))
       setDashboard(emptyDashboard)
     } finally {
-      setIsLoading(false)
+      if (requestId === dashboardRequestRef.current) setIsLoading(false)
     }
   }, [
     accessToken,
@@ -742,6 +460,7 @@ export function InventarioPage() {
     productFilter,
     search,
     statusFilter,
+    inventoryBranchId,
   ])
 
   useEffect(() => {
@@ -772,17 +491,11 @@ export function InventarioPage() {
   }, [activeTab, loadMovimientosRT])
 
   useEffect(() => {
-    if (isCreateDialogOpen && !isCreateDialogPrev.current) {
-      lotCreateInputKeyRef.current += 1
-    }
-    isCreateDialogPrev.current = isCreateDialogOpen
-  }, [isCreateDialogOpen])
-
-  useEffect(() => {
     setLotsPage(1)
-  }, [productFilter, search, statusFilter])
+  }, [productFilter, search, statusFilter, inventoryBranchId, usoServicioTecnicoFilter])
 
   function openAdjustDialog(lot?: InventoryLotView) {
+    if (!canManageInventory) { toast.error('No tienes permiso para ajustar inventario.'); return }
     const lotId = lot?.id ?? dashboard.lots[0]?.id ?? ''
     const nextLot = lotId ? dashboard.lots.find((entry) => entry.id === lotId) ?? lot : lot
     const product =
@@ -839,46 +552,6 @@ export function InventarioPage() {
     setIsTransferDialogOpen(true)
   }
 
-  async function handleCreateLot(values: CreateLotFormValues) {
-    if (!accessToken) {
-      toast.error('La sesión no está disponible.')
-      return
-    }
-
-    const payload: CreateInventoryLotPayload = {
-      productoId: values.productoId,
-      proveedorId: values.proveedorId || undefined,
-      numeroLote: values.numeroLote.trim(),
-      fechaFabricacion: values.fechaFabricacion || undefined,
-      fechaVencimiento: values.fechaVencimiento,
-      costoUnitario: values.costoUnitario,
-      stockInicial: values.stockInicial,
-      stockReservado: values.stockReservado || 0,
-      stockBloqueado: values.stockBloqueado || 0,
-      almacen: values.almacen?.trim() || undefined,
-      observaciones: values.observaciones?.trim() || undefined,
-    }
-
-    setIsMutating(true)
-
-    try {
-      await inventoryService.createLot(accessToken, payload)
-      toast.success('Lote registrado correctamente.')
-      setIsCreateDialogOpen(false)
-      createForm.reset(defaultCreateFormValues)
-      await loadDashboard()
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
-        await handleUnauthorized()
-        return
-      }
-
-      toast.error(getApiErrorMessage(error))
-    } finally {
-      setIsMutating(false)
-    }
-  }
-
   async function handleAdjustLot(values: AdjustLotFormValues) {
     if (!accessToken) {
       toast.error('La sesión no está disponible.')
@@ -891,7 +564,7 @@ export function InventarioPage() {
       target: values.target,
       operation: values.operation,
       quantity: values.quantity,
-      observaciones: values.observaciones?.trim() || undefined,
+      observaciones: values.observaciones.trim(),
     }
 
     setIsMutating(true)
@@ -902,6 +575,7 @@ export function InventarioPage() {
       setIsAdjustDialogOpen(false)
       adjustForm.reset(defaultAdjustFormValues)
       await loadDashboard()
+      setMovementRevision((value) => value + 1)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         await handleUnauthorized()
@@ -937,6 +611,7 @@ export function InventarioPage() {
       setIsTransferDialogOpen(false)
       transferForm.reset(defaultTransferFormValues)
       await loadDashboard()
+      setMovementRevision((value) => value + 1)
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         await handleUnauthorized()
@@ -950,40 +625,53 @@ export function InventarioPage() {
   }
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="mx-auto w-full max-w-[1600px] space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-bold text-foreground">Inventario</h1>
-        <Button variant="ghost" size="sm" onClick={() => setShowSummary(!showSummary)}>
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-bold text-foreground"><Boxes className="h-5 w-5 text-primary" />Inventario</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Existencias, movimientos y alertas de tus lotes.</p>
+          <p className="mt-2 inline-flex items-center gap-1.5 rounded-md border bg-muted/30 px-2 py-1 text-xs text-muted-foreground"><Building2 className="h-3.5 w-3.5" />{inventoryBranchId === 'ALL' ? 'Todas las sucursales' : dashboard.options.branches.find((branch) => branch.id === inventoryBranchId)?.name || activeBranchName || 'Sucursal actual'}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+        {canConsolidateInventory ? <Select value={inventoryBranchId || undefined} disabled={isMutating} onValueChange={(value) => {
+          dashboardRequestRef.current += 1
+          setInventoryBranchId(value); setLotsPage(1); setDashboard((current) => ({ ...emptyDashboard, options: current.options })); setIsAdjustDialogOpen(false); setIsTransferDialogOpen(false)
+        }}><SelectTrigger className="h-11 w-[240px]" aria-label="Sucursal de inventario"><SelectValue placeholder="Seleccionar sucursal" /></SelectTrigger><SelectContent>
+          <SelectItem value="ALL">Todas las sucursales</SelectItem>
+          {dashboard.options.branches.length ? dashboard.options.branches.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}</SelectItem>) : activeBranchId ? <SelectItem value={activeBranchId}>{activeBranchName || 'Sucursal actual'}</SelectItem> : null}
+        </SelectContent></Select> : null}
+        <Button variant="outline" className="min-h-11" aria-expanded={showSummary} onClick={() => setShowSummary(!showSummary)}>
           Resumen
           <ChevronDown className={`ml-1 h-4 w-4 transition-transform ${showSummary ? 'rotate-180' : ''}`} />
         </Button>
+        </div>
       </div>
 
       {showSummary && (
-        <div className="flex flex-wrap gap-3">
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <Boxes className="h-4 w-4 text-muted-foreground" />
+            <Boxes className="h-5 w-5 text-emerald-700 dark:text-emerald-400" />
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{formatQuantity(dashboard.summary.totalAvailableUnits)}</span>
               <span className="text-xs text-muted-foreground">Disponible</span>
             </div>
           </div>
           <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <SlidersHorizontal className="h-4 w-4 text-muted-foreground" />
+            <SlidersHorizontal className="h-5 w-5 text-amber-700 dark:text-amber-400" />
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{formatQuantity(dashboard.summary.totalReservedUnits)}</span>
               <span className="text-xs text-muted-foreground">Reservado</span>
             </div>
           </div>
           <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <ShieldAlert className="h-4 w-4 text-muted-foreground" />
+            <ShieldAlert className="h-5 w-5 text-destructive" />
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{formatQuantity(dashboard.summary.totalBlockedUnits)}</span>
               <span className="text-xs text-muted-foreground">Bloqueado</span>
             </div>
           </div>
           <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <TriangleAlert className="h-4 w-4 text-muted-foreground" />
+            <TriangleAlert className="h-5 w-5 text-amber-700 dark:text-amber-400" />
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{dashboard.summary.expiringSoonCount}</span>
               <span className="text-xs text-muted-foreground">Por vencer</span>
@@ -993,27 +681,27 @@ export function InventarioPage() {
       )}
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as InventoryTab)}>
-        <TabsList className={`grid w-full lg:w-fit ${hasConsumoRTTab ? 'grid-cols-4' : 'grid-cols-3'}`}>
-          <TabsTrigger value="lotes">Stock por lotes</TabsTrigger>
-          <TabsTrigger value="movimientos">Movimientos</TabsTrigger>
-          <TabsTrigger value="alertas">Alertas y FIFO</TabsTrigger>
+        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-1 rounded-lg border p-1">
+          <TabsTrigger value="lotes" className="min-h-10 gap-2"><Boxes className="h-4 w-4" />Stock por lotes</TabsTrigger>
+          <TabsTrigger value="movimientos" className="min-h-10 gap-2"><History className="h-4 w-4" />Movimientos</TabsTrigger>
+          <TabsTrigger value="alertas" className="min-h-10 gap-2"><TriangleAlert className="h-4 w-4" />Alertas y rotación</TabsTrigger>
           {hasConsumoRTTab ? (
-            <TabsTrigger value="consumo-rt">
+            <TabsTrigger value="consumo-rt" className="min-h-10">
               <Wrench className="mr-1 h-4 w-4" /> Consumo ST
             </TabsTrigger>
           ) : null}
         </TabsList>
 
-        <TabsContent value="lotes" className="space-y-6">
+        <TabsContent value="lotes" className="space-y-4">
           <Card>
-            <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <CardHeader className="flex flex-col gap-3 border-b p-4 xl:flex-row xl:items-center xl:justify-between">
               <div>
-                <CardTitle className="flex items-center gap-2">
+                <CardTitle className="flex items-center gap-2 text-base">
                   <Boxes className="h-5 w-5 text-primary" />
                   Stock por lote
                 </CardTitle>
                 <CardDescription>
-                  Control y ajuste de stock por lote con trazabilidad real.
+                  Disponible, reservado y bloqueado por producto y lote.
                 </CardDescription>
               </div>
 
@@ -1022,8 +710,9 @@ export function InventarioPage() {
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="min-h-11 border-amber-500/50 text-amber-800 hover:bg-amber-500/10 dark:text-amber-300"
                   onClick={() => openAdjustDialog()}
-                  disabled={dashboard.lots.length === 0}
+                  disabled={dashboard.lots.length === 0 || !canManageInventory}
                 >
                   <SlidersHorizontal className="h-4 w-4" />
                   Ajustar lote
@@ -1033,6 +722,7 @@ export function InventarioPage() {
                     type="button"
                     variant="outline"
                     size="sm"
+                    className="min-h-11 border-primary/40 text-primary hover:bg-primary/5"
                     onClick={() => openTransferDialog()}
                     disabled={dashboard.lots.length === 0 || !canTransferLots}
                   >
@@ -1040,42 +730,30 @@ export function InventarioPage() {
                     Transferir stock
                   </Button>
                 ) : null}
-                {isManualLotEnabled ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={() => setIsCreateDialogOpen(true)}
-                    disabled={
-                      dashboard.options.branches.length === 0 ||
-                      dashboard.options.products.length === 0
-                    }
-                  >
-                    <PackagePlus className="h-4 w-4" />
-                    Registrar lote
-                  </Button>
-                ) : null}
+
               </div>
             </CardHeader>
 
-            <CardContent className="space-y-6">
+            <CardContent className="space-y-4 p-4">
               {dashboard.options.branches.length === 0 ||
               dashboard.options.products.length === 0 ? (
                 <div className="flex items-start gap-3 rounded-2xl border border-warning/40 bg-warning/10 p-4 text-sm text-warning-foreground">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                   <div>
-                    Aún faltan maestros de sucursal o productos para visualizar inventario. Verifica el seed y vuelve a cargar la pantalla.
+                    Necesitas una sucursal activa y productos registrados para consultar el inventario.
                   </div>
                 </div>
               ) : null}
 
-              <div className="grid gap-4 xl:grid-cols-[1.1fr_0.45fr_0.6fr_0.6fr]">
+              <div className={`grid gap-3 md:grid-cols-2 ${hasConsumoRTTab ? 'xl:grid-cols-[minmax(0,1.4fr)_minmax(0,.7fr)_minmax(0,1fr)_minmax(0,1fr)]' : 'xl:grid-cols-[minmax(0,1.4fr)_minmax(0,.7fr)_minmax(0,1fr)]'}`}>
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     placeholder="Buscar por producto, SKU, lote o proveedor"
-                    className="pl-9"
+                    className="h-11 pl-9"
+                    aria-label="Buscar producto, SKU, lote o proveedor"
                   />
                 </div>
 
@@ -1085,7 +763,7 @@ export function InventarioPage() {
                     setStatusFilter(value as 'TODOS' | InventoryLotStatus)
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger className="h-11" aria-label="Filtrar estado del lote">
                     <SelectValue placeholder="Estado" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1098,7 +776,7 @@ export function InventarioPage() {
                 </Select>
 
                 <Select value={productFilter} onValueChange={setProductFilter}>
-                  <SelectTrigger>
+                  <SelectTrigger className="h-11" aria-label="Filtrar producto">
                     <SelectValue placeholder="Producto" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1111,13 +789,13 @@ export function InventarioPage() {
                   </SelectContent>
                 </Select>
 
-                <Select
+                {hasConsumoRTTab ? <Select
                   value={usoServicioTecnicoFilter}
                   onValueChange={(value) =>
                     setUsoServicioTecnicoFilter(value as 'TODOS' | UsoServicioTecnico)
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger className="h-11" aria-label="Filtrar uso de servicio técnico">
                     <SelectValue placeholder="Uso Serv. Técnico" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1126,7 +804,7 @@ export function InventarioPage() {
                     <SelectItem value="SERVICIO_TECNICO">Servicio técnico</SelectItem>
                     <SelectItem value="AMBOS">Ambos</SelectItem>
                   </SelectContent>
-                </Select>
+                </Select> : null}
               </div>
 
               {isLoading ? (
@@ -1160,36 +838,39 @@ export function InventarioPage() {
                         <TableRow>
                           <TableHead>Producto</TableHead>
                           <TableHead>Lote</TableHead>
-                          <TableHead>Ubicación</TableHead>
+                          <TableHead className="hidden xl:table-cell">Ubicación</TableHead>
                           <TableHead>Stock</TableHead>
-                          <TableHead>Costo / vencimiento</TableHead>
+                          <TableHead>Vencimiento / costo</TableHead>
                           <TableHead>Estado</TableHead>
+                          <TableHead className="text-right">Acción</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {visibleLots.map((lot) => (
                           <TableRow
                             key={lot.id}
-                            className="cursor-pointer"
-                            onClick={() => openAdjustDialog(lot)}
+                            className={canManageInventory ? 'cursor-pointer hover:bg-primary/5' : ''}
+                            onClick={() => { if (canManageInventory) openAdjustDialog(lot) }}
                           >
                             <TableCell>
                               <div className="space-y-1">
-                                <p className="font-medium text-foreground">{lot.productName}</p>
+                                <p className="min-w-[140px] max-w-[240px] break-words font-medium text-foreground">{lot.productName}</p>
                                 <p className="text-small text-muted-foreground">
                                   {lot.sku} · {lot.unitSymbol}
                                 </p>
+                                {inventoryBranchId === 'ALL' ? <Badge variant="outline">{lot.branchName}</Badge> : null}
                               </div>
                             </TableCell>
                             <TableCell>
                               <div className="space-y-1">
-                                <p className="font-medium text-foreground">{lot.lotCode}</p>
-                                <p className="text-small text-muted-foreground">
+                                <p className="max-w-[160px] break-words font-medium text-foreground">{lot.lotCode}</p>
+                                <p className="hidden text-xs text-muted-foreground xl:block">
                                   {lot.supplierName}
                                 </p>
+                                <p className="max-w-[160px] break-words text-xs text-muted-foreground xl:hidden">{lot.warehouseName || 'Sin ubicación'}</p>
                               </div>
                             </TableCell>
-                            <TableCell>
+                            <TableCell className="hidden xl:table-cell">
                               <div className="space-y-1">
                                 <p className="font-medium text-foreground">
                                   {lot.warehouseName || 'Sin ubicación'}
@@ -1198,23 +879,17 @@ export function InventarioPage() {
                             </TableCell>
                             <TableCell>
                               <div className="space-y-1">
-                                <p className="font-medium text-foreground">
+                                <p className="whitespace-nowrap font-semibold tabular-nums text-foreground">
                                   {formatQuantity(lot.availableUnits)} disponibles
                                 </p>
-                                <p className="text-small text-muted-foreground">
-                                  {formatQuantity(lot.reservedUnits)} reservadas ·{' '}
-                                  {formatQuantity(lot.blockedUnits)} bloqueadas
-                                </p>
+                                <p className="text-xs text-muted-foreground">Reservado: {formatQuantity(lot.reservedUnits)}</p>
+                                <p className={`text-xs ${lot.blockedUnits > 0 ? 'text-destructive' : 'text-muted-foreground'}`}>Bloqueado: {formatQuantity(lot.blockedUnits)}</p>
                               </div>
                             </TableCell>
                             <TableCell>
                               <div className="space-y-1">
-                                <p className="font-medium text-foreground">
-                                  {formatCurrency(lot.unitCost)}
-                                </p>
-                                <p className="text-small text-muted-foreground">
-                                  vence {formatDate(lot.expiryDate)}
-                                </p>
+                                <p className={`flex items-center gap-1.5 whitespace-nowrap text-sm font-medium ${lot.status === 'VENCIDO' ? 'text-destructive' : lot.expiresSoon ? 'text-amber-700 dark:text-amber-400' : 'text-foreground'}`}><CalendarClock className="h-4 w-4 shrink-0" />{formatDate(lot.expiryDate)}</p>
+                                <p className="whitespace-nowrap text-xs text-muted-foreground">Costo: {formatCurrency(lot.unitCost)}</p>
                               </div>
                             </TableCell>
                             <TableCell>
@@ -1226,6 +901,9 @@ export function InventarioPage() {
                                   <Badge variant="warning">Por vencer</Badge>
                                 ) : null}
                               </div>
+                            </TableCell>
+                            <TableCell className="text-right">
+                              <Button type="button" variant="outline" size="icon" className="h-11 w-11" disabled={!canManageInventory} title="Ajustar lote" aria-label={`Ajustar lote ${lot.lotCode} de ${lot.productName}`} onClick={(event) => { event.stopPropagation(); openAdjustDialog(lot) }}><SlidersHorizontal className="h-4 w-4" /></Button>
                             </TableCell>
                           </TableRow>
                         ))}
@@ -1246,7 +924,7 @@ export function InventarioPage() {
                           onClick={() => setLotsPage((current) => Math.max(1, current - 1))}
                           disabled={safeLotsPage <= 1}
                         >
-                          Anterior
+                          <ChevronLeft className="h-4 w-4" />Anterior
                         </Button>
                         <span className="text-small text-muted-foreground">
                           Página {safeLotsPage} de {lotsTotalPages}
@@ -1260,7 +938,7 @@ export function InventarioPage() {
                           }
                           disabled={safeLotsPage >= lotsTotalPages}
                         >
-                          Siguiente
+                          Siguiente<ChevronRight className="h-4 w-4" />
                         </Button>
                       </div>
                     </div>
@@ -1271,101 +949,23 @@ export function InventarioPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="movimientos" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <History className="h-5 w-5 text-primary" />
-                Kardex operativo
-              </CardTitle>
-              <CardDescription>
-                Entradas, reservas, liberaciones y ajustes por lote.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {isLoading ? (
-                <div className="flex min-h-56 items-center justify-center rounded-2xl border">
-                  <Loader className="h-7 w-7" />
-                </div>
-              ) : dashboard.movements.length === 0 ? (
-                <div className="rounded-2xl border border-dashed p-10 text-center text-small text-muted-foreground">
-                  Todavía no hay movimientos registrados.
-                </div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Fecha</TableHead>
-                      <TableHead>Tipo</TableHead>
-                      <TableHead>Producto</TableHead>
-                      <TableHead>Lote</TableHead>
-                      <TableHead>Cantidad</TableHead>
-                      <TableHead>Stock resultante</TableHead>
-                      <TableHead>Responsable</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {dashboard.movements.map((movement) => {
-                      const movementTypeLabel =
-                        movement.origin === 'INVENTARIO_INICIAL'
-                          ? 'INVENTARIO_INICIAL'
-                          : movement.type
-
-                      return (
-                        <TableRow key={movement.id}>
-                          <TableCell className="text-muted-foreground">
-                            {formatDateTime(movement.createdAt)}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={getMovementVariant(movementTypeLabel)}>
-                              {movementTypeLabel}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            <div className="space-y-1">
-                              <p className="font-medium text-foreground">{movement.productName}</p>
-                              <p className="text-small text-muted-foreground">
-                                {movement.branchName} · {movement.warehouseName}
-                              </p>
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {movement.lotCode}
-                          </TableCell>
-                          <TableCell className="font-medium text-foreground">
-                            {movement.quantity > 0
-                              ? `+${formatQuantity(movement.quantity)}`
-                              : formatQuantity(movement.quantity)}
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {formatQuantity(movement.stockAfter)}
-                          </TableCell>
-                          <TableCell className="text-muted-foreground">
-                            {movement.actorName}
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
+        <TabsContent value="movimientos" className="space-y-4">
+          <InventoryMovementsCard key={inventoryBranchId} accessToken={accessToken} branchId={inventoryBranchId} refreshKey={movementRevision} />
         </TabsContent>
 
-        <TabsContent value="alertas" className="space-y-6">
-          <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+        <TabsContent value="alertas" className="space-y-4">
+          <div className="grid items-start gap-4 xl:grid-cols-2">
             <Card>
-              <CardHeader>
+              <CardHeader className="border-b p-4">
                 <CardTitle className="flex items-center gap-2">
-                  <TriangleAlert className="h-5 w-5 text-primary" />
+                  <TriangleAlert className="h-5 w-5 text-amber-700 dark:text-amber-400" />
                   Alertas operativas
                 </CardTitle>
                 <CardDescription>
                   Lotes que requieren atención por vencimiento, bloqueo o falta de disponibilidad.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="max-h-[480px] space-y-3 overflow-y-auto p-4">
                 {dashboard.alerts.length === 0 ? (
                   <div className="rounded-2xl border border-dashed p-6 text-small text-muted-foreground">
                     No hay alertas activas con los filtros actuales.
@@ -1385,7 +985,7 @@ export function InventarioPage() {
                           </p>
                         </div>
                         <Badge variant={getAlertVariant(alert.alertType)}>
-                          {alert.alertType}
+                          {alert.alertType.replaceAll('_', ' ')}
                         </Badge>
                       </div>
                     </div>
@@ -1395,19 +995,19 @@ export function InventarioPage() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="border-b p-4">
                 <CardTitle className="flex items-center gap-2">
                   <ShieldAlert className="h-5 w-5 text-primary" />
-                  Recomendación FIFO
+                  Primero en vencer
                 </CardTitle>
                 <CardDescription>
-                  Orden sugerido de salida para reducir vencimientos y pérdida de rotación.
+                  Prioridad por vencimiento entre los lotes consultados; a igual fecha, primero el recibido antes.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
+              <CardContent className="max-h-[480px] space-y-3 overflow-y-auto p-4">
                 {dashboard.fifoCandidates.length === 0 ? (
                   <div className="rounded-2xl border border-dashed p-6 text-small text-muted-foreground">
-                    Cuando existan lotes activos con stock disponible, aquí aparecerá la recomendación FIFO.
+                    Aquí aparecerán los lotes disponibles y no vencidos, ordenados por su vencimiento.
                   </div>
                 ) : (
                   dashboard.fifoCandidates.map((lot, index) => (
@@ -1451,7 +1051,7 @@ export function InventarioPage() {
                   <RefreshCcw className="mr-2 h-5 w-5" /> Actualizar
                 </Button>
               </CardHeader>
-              <CardContent>
+              <CardContent className="p-4">
                 {movimientosRTLoading ? (
                   <div className="flex min-h-56 items-center justify-center rounded-2xl border">
                     <Loader className="h-7 w-7" />
@@ -1546,236 +1146,6 @@ export function InventarioPage() {
         ) : null}
       </Tabs>
 
-      {isManualLotEnabled ? (
-        <SidePanel
-          open={isCreateDialogOpen}
-          onOpenChange={(open) => {
-            setIsCreateDialogOpen(open)
-            if (!open) {
-              createForm.reset(defaultCreateFormValues)
-            }
-          }}
-        >
-          <SidePanelContent className="p-0">
-            <form
-              className="flex h-full flex-col"
-              onSubmit={createForm.handleSubmit(handleCreateLot)}
-            >
-            <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
-              <div className="space-y-1">
-                <p className="text-base font-semibold text-foreground">Registrar lote</p>
-                <p className="text-sm text-muted-foreground">
-                  Ingresa un lote real por producto y almacén con control de reservado y bloqueado.
-                </p>
-              </div>
-              <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
-                  <X className="h-4 w-4" />
-                  <span className="sr-only">Cerrar</span>
-                </Button>
-              </SidePanelClose>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-4">
-              <div className="grid gap-6">
-                <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Sucursal</label>
-                <Input value={activeBranchName || 'Sin sucursal'} disabled />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Producto</label>
-                <Controller
-                  control={createForm.control}
-                  name="productoId"
-                  render={({ field }) => (
-                    <LotProductAutocomplete
-                      accessToken={accessToken}
-                      value={field.value ?? ''}
-                      onValueChange={(value) => field.onChange(value)}
-                      fallbackProducts={dashboard.options.products}
-                      inputKeySuffix={`create-${lotCreateInputKeyRef.current}`}
-                    />
-                  )}
-                />
-                <FieldError message={createForm.formState.errors.productoId?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Número de lote</label>
-                <Input {...createForm.register('numeroLote')} placeholder="L-2026-0001" />
-                <FieldError message={createForm.formState.errors.numeroLote?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Proveedor</label>
-                <Controller
-                  control={createForm.control}
-                  name="proveedorId"
-                  render={({ field }) => (
-                    <Select
-                      value={field.value || 'none'}
-                      onValueChange={(value) => field.onChange(value === 'none' ? '' : value)}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="Opcional" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">Sin proveedor</SelectItem>
-                        {dashboard.options.suppliers.map((supplier) => (
-                          <SelectItem key={supplier.id} value={supplier.id}>
-                            {supplier.name}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  )}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Fecha de fabricación</label>
-                <Input type="date" {...createForm.register('fechaFabricacion')} />
-                <p className="text-xs text-muted-foreground">Opcional. Úsala solo si el producto la reporta.</p>
-                <FieldError message={createForm.formState.errors.fechaFabricacion?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Fecha de vencimiento</label>
-                <Input type="date" {...createForm.register('fechaVencimiento')} />
-                <FieldError message={createForm.formState.errors.fechaVencimiento?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Costo de adquisición</label>
-                <Input
-                  type="number"
-                  step="0.000001"
-                  {...createForm.register('costoUnitario', { valueAsNumber: true })}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Costo real de compra por unidad base. Se conserva por lote para valorización de inventario, costo de ventas y margen. No modifica los precios de venta del producto.
-                </p>
-                <FieldError message={createForm.formState.errors.costoUnitario?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Almacén / ubicación</label>
-                <Input
-                  {...createForm.register('almacen')}
-                  placeholder={
-                    createWarehouseSuggestions[0]?.name ??
-                    'Mostrador principal / refrigerado'
-                  }
-                />
-                {createWarehouseSuggestions.length > 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    Sugerencias:{' '}
-                    {createWarehouseSuggestions
-                      .map((warehouse) => warehouse.name)
-                      .join(', ')}
-                  </p>
-                ) : null}
-                <FieldError message={createForm.formState.errors.almacen?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Stock inicial</label>
-                <Input
-                  type="number"
-                  step="1"
-                  {...createForm.register('stockInicial', { valueAsNumber: true })}
-                />
-                <FieldError message={createForm.formState.errors.stockInicial?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Stock reservado</label>
-                <Input
-                  type="number"
-                  step="1"
-                  disabled
-                  {...createForm.register('stockReservado', { valueAsNumber: true })}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Se inicializa en 0 al crear el lote. Los movimientos posteriores (ventas/reservas) lo actualizarán.
-                </p>
-                <FieldError message={createForm.formState.errors.stockReservado?.message} />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-sm font-medium">Stock bloqueado</label>
-                <Input
-                  type="number"
-                  step="1"
-                  disabled
-                  {...createForm.register('stockBloqueado', { valueAsNumber: true })}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Se inicializa en 0 al crear el lote. Bloqueos operativos se registran desde el ajuste de stock.
-                </p>
-                <FieldError message={createForm.formState.errors.stockBloqueado?.message} />
-              </div>
-
-              <div className="rounded-2xl border bg-muted/20 p-4">
-                <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                  Disponible estimado
-                </p>
-                <p className="mt-2 text-display text-foreground">
-                  {formatQuantity(availablePreview)}
-                </p>
-                <p className="text-small text-muted-foreground">
-                  stock inicial menos reservado y bloqueado
-                </p>
-              </div>
-
-              <div className="space-y-2 md:col-span-2">
-                <label className="text-sm font-medium">Observaciones</label>
-                <Textarea
-                  {...createForm.register('observaciones')}
-                  placeholder="Observaciones operativas del lote"
-                  className="min-h-24"
-                />
-                <FieldError message={createForm.formState.errors.observaciones?.message} />
-              </div>
-            </div>
-              </div>
-            </div>
-
-            <div className="border-t bg-popover px-6 py-4">
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setIsCreateDialogOpen(false)
-                    createForm.reset(defaultCreateFormValues)
-                  }}
-                  disabled={isMutating}
-                >
-                  Cancelar
-                </Button>
-                <Button type="submit" disabled={isMutating}>
-                  {isMutating ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Guardando...
-                    </>
-                  ) : (
-                    <>
-                      <PackagePlus className="h-4 w-4" />
-                      Guardar lote
-                    </>
-                  )}
-                </Button>
-              </div>
-            </div>
-            </form>
-          </SidePanelContent>
-        </SidePanel>
-      ) : null}
-
       <SidePanel
         open={isAdjustDialogOpen}
         onOpenChange={(open) => {
@@ -1786,7 +1156,7 @@ export function InventarioPage() {
         }}
       >
         <SidePanelContent className="p-0">
-          <form className="flex h-full flex-col" onSubmit={adjustForm.handleSubmit(handleAdjustLot)}>
+          <form className="flex h-full min-h-0 flex-col" onSubmit={adjustForm.handleSubmit(handleAdjustLot)}>
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">
                 <p className="text-base font-semibold text-foreground">Ajuste operativo de lote</p>
@@ -1795,14 +1165,14 @@ export function InventarioPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
               </SidePanelClose>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
               <div className="space-y-5">
                 <div className="space-y-2">
                   <label className="text-sm font-medium">Lote</label>
@@ -2010,11 +1380,11 @@ export function InventarioPage() {
                 </div>
 
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">Observaciones</label>
+                  <label className="text-sm font-medium">Motivo del ajuste <span className="text-destructive">*</span></label>
                   <Textarea
                     {...adjustForm.register('observaciones')}
                     placeholder="Motivo del ajuste (ej: diferencia en conteo físico, producto dañado, corrección de inventario)."
-                    className="min-h-24"
+                    rows={2} className="min-h-20 resize-y"
                   />
                   <FieldError message={adjustForm.formState.errors.observaciones?.message} />
                 </div>
@@ -2034,7 +1404,7 @@ export function InventarioPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={isMutating}>
+                <Button type="submit" variant="success" className="min-h-11" disabled={isMutating}>
                   {isMutating ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -2065,7 +1435,7 @@ export function InventarioPage() {
         >
           <SidePanelContent className="p-0">
             <form
-              className="flex h-full flex-col"
+              className="flex h-full min-h-0 flex-col"
               onSubmit={transferForm.handleSubmit(handleTransferLot)}
             >
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
@@ -2078,14 +1448,14 @@ export function InventarioPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
               </SidePanelClose>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-6 py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
               <div className="grid gap-6">
                 <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-2 md:col-span-2">
@@ -2233,7 +1603,7 @@ export function InventarioPage() {
                 <Textarea
                   {...transferForm.register('observaciones')}
                   placeholder="Motivo o contexto de la transferencia"
-                  className="min-h-24"
+                  rows={2} className="min-h-20 resize-y"
                 />
                 <FieldError message={transferForm.formState.errors.observaciones?.message} />
               </div>
@@ -2254,7 +1624,7 @@ export function InventarioPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={isMutating}>
+                <Button type="submit" variant="success" className="min-h-11" disabled={isMutating}>
                   {isMutating ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />

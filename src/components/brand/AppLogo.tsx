@@ -49,10 +49,10 @@ export function AppLogo({ variant, className }: AppLogoProps) {
 
       {isSidebar && (
         <div className="leading-tight">
-          <div className="text-sm font-semibold text-primary-foreground">
+          <div className="text-sm font-semibold text-primary-foreground dark:text-slate-100">
             Rayego POS
           </div>
-          <div className="text-xs text-primary-foreground/75">
+          <div className="text-xs text-primary-foreground/75 dark:text-slate-300">
             Botica &amp; Farmacia
           </div>
         </div>

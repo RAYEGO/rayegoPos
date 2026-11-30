@@ -23,4 +23,7 @@ export const paths = {
   tiposEmpresa: '/app/admin-pos/tipos-empresa',
   empresas: '/app/admin-pos/empresas',
   administradores: '/app/admin-pos/administradores',
+  reportesPlataforma: '/app/admin-pos/reportes',
+  creditosFirma: '/app/admin-pos/creditos-firma',
+  catalogoProductos: '/app/catalogo-productos',
 } as const

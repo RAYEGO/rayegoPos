@@ -21,9 +21,12 @@ import type { AuthSession } from '@/types/auth'
 
 const ACTIVITY_EVENTS = [
   'mousedown',
+  'mousemove',
+  'keydown',
   'keyup',
   'scroll',
   'touchstart',
+  'touchmove',
   'pointerup',
   'change',
   'click',
@@ -99,6 +102,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
   const lastAbsoluteWarningShownAtRef = useRef<number>(0)
   const refreshInFlightRef = useRef(false)
   const lastReportAtRef = useRef<number>(0)
+  const lastSharedActivityRef = useRef<number>(0)
   const logoutInFlightRef = useRef(false)
   const warningIntervalStartedAtRef = useRef(0)
   const userAcknowledgedAtRef = useRef(0)
@@ -289,6 +293,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     idleDeadlineRef.current = now + settings.idleTimeoutMs
     setIdleTimeLeftMs(settings.idleTimeoutMs)
     lastReportAtRef.current = now
+    lastSharedActivityRef.current = now
     setLastActivityAt(now)
     try {
       window.localStorage.setItem(INACTIVITY_STORAGE_PREFIX + '.lastSync', String(now))
@@ -297,31 +302,39 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     }
   }, [clearWarningInterval, settings.idleTimeoutMs])
 
+  const applySharedActivity = useCallback((timestamp: number) => {
+    if (!Number.isFinite(timestamp) || timestamp <= lastSharedActivityRef.current) return
+    if (!isAuthenticatedRef.current || statusRef.current === 'expired') return
+
+    const now = Date.now()
+    const deadline = timestamp + settings.idleTimeoutMs
+    if (deadline - idleDeadlineRef.current <= 2000) return
+
+    lastSharedActivityRef.current = timestamp
+    lastReportAtRef.current = Math.max(lastReportAtRef.current, timestamp)
+    idleDeadlineRef.current = deadline
+    setLastActivityAt(timestamp)
+    setIdleTimeLeftMs(Math.max(0, deadline - now))
+
+    // Actividad en otra pestaña invalida un aviso local de inactividad.
+    if (statusRef.current === 'warning' && warningReasonRef.current === 'inactivity') {
+      clearWarningInterval()
+      statusRef.current = 'active'
+      warningReasonRef.current = null
+      setStatus('active')
+      setWarningReason(null)
+      setWarningCountdownSeconds(0)
+    }
+  }, [clearWarningInterval, settings.idleTimeoutMs])
+
   const reportActivity = useCallback((eventType?: string) => {
+    void eventType
     if (acknowledgeInFlightRef.current) return
 
     const now = Date.now()
-    const oldDeadline = idleDeadlineRef.current
-    const timeLeftBefore = Math.max(0, oldDeadline - now)
     const newDeadline = now + settings.idleTimeoutMs
     idleDeadlineRef.current = newDeadline
-    const timeLeftAfter = Math.max(0, newDeadline - now)
-    console.log('[INACTIVITY ACTIVITY]', {
-      eventType: eventType ?? null,
-      timestamp: now,
-      oldDeadline,
-      newDeadline,
-      timeLeftBefore,
-      timeLeftAfter,
-    })
-    console.log('[INACTIVITY DEADLINE RESET]', {
-      reason: eventType ? `user-interaction (${eventType})` : 'programmatic-reportActivity',
-      eventType: eventType ?? null,
-      oldDeadline,
-      newDeadline,
-      timeLeftBefore,
-      timeLeftAfter,
-    })
+    lastSharedActivityRef.current = now
     if (now - lastReportAtRef.current < ACTIVITY_REPORT_COOLDOWN_MS) {
       try {
         const lastSync =
@@ -563,12 +576,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
         const otherLastSync = otherLastSyncRaw
           ? Number(otherLastSyncRaw) || 0
           : 0
-        if (otherLastSync > 0) {
-          const newDeadline = otherLastSync + settings.idleTimeoutMs
-          if (newDeadline - idleDeadlineRef.current > 2000) {
-            idleDeadlineRef.current = newDeadline
-          }
-        }
+        if (otherLastSync > 0) applySharedActivity(otherLastSync)
       } catch {
         /* ignore */
       }
@@ -599,15 +607,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
       const left = idleDeadlineRef.current - Date.now()
       const clampedLeft = left < 0 ? 0 : left
-      console.log('[INACTIVITY DEBUG]', {
-        authenticated: isAuthenticated,
-        status: statusRef.current,
-        leftMs: clampedLeft,
-        warningMs: settings.warningCountdownMs,
-        idleTimeoutMs: settings.idleTimeoutMs,
-        deadline: idleDeadlineRef.current,
-        now: Date.now(),
-      })
       const inIdleWarningWindow =
         clampedLeft <= settings.warningCountdownMs ||
         (statusRef.current === 'warning' && warningReasonRef.current === 'inactivity')
@@ -715,6 +714,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
   }, [
     clearTickInterval,
     clearWarningInterval,
+    applySharedActivity,
     closeWarningAndReset,
     isAuthenticated,
     markExpired,
@@ -738,9 +738,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     }
 
     const onActivity = (event: Event) => {
-      console.log('[INACTIVITY EVENT]', event.type)
       if (statusRef.current === 'warning' && isTargetInsideSessionWarningModal(event.target)) {
-        console.log('[INACTIVITY EVENT] SKIPPED (inside SessionWarningModal during status=warning)', event.type)
         return
       }
       reportActivityRef.current(event.type)
@@ -755,12 +753,15 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       window.addEventListener(eventName as string, onActivity, opts)
     }
 
+    const onSharedActivity = (event: StorageEvent) => {
+      if (event.key !== INACTIVITY_STORAGE_PREFIX + '.lastSync' || !event.newValue) return
+      applySharedActivity(Number(event.newValue))
+    }
+    window.addEventListener('storage', onSharedActivity)
+
     const visibilityHandler = () => {
       if (document.visibilityState !== 'visible') return
-      if (statusRef.current === 'warning') {
-        console.log('[INACTIVITY VISIBILITY] SKIPPED (status=warning; returning to page mid-warning)')
-        return
-      }
+      if (statusRef.current === 'warning') return
       reportActivityRef.current('visibilitychange')
     }
     document.addEventListener('visibilitychange', visibilityHandler)
@@ -769,9 +770,10 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       for (const eventName of ACTIVITY_EVENTS) {
         window.removeEventListener(eventName as string, onActivity, opts)
       }
+      window.removeEventListener('storage', onSharedActivity)
       document.removeEventListener('visibilitychange', visibilityHandler)
     }
-  }, [isAuthenticated])
+  }, [applySharedActivity, isAuthenticated])
 
   const value = useMemo<InactivityContextValue>(
     () => ({

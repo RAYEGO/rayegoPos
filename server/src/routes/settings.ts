@@ -10,7 +10,7 @@ import {
 import {
   deleteCompanyLogo,
   getCompanyProfile,
-  updateCompanyOperationMode,
+  getCompanyPlanUsage,
   updateCompanyProfile,
   uploadCompanyLogo,
 } from '../modules/settings/company.service.js'
@@ -24,18 +24,14 @@ const updateCompanyProfileSchema = z.object({
   telefono: z.string().max(30).nullable().optional(),
   email: z.string().email().max(150).nullable().optional(),
   moneda: z.string().min(3).max(3),
+  afectacionIgvVentasPorDefecto: z.enum(['GRAVADO', 'EXONERADO', 'INAFECTO']),
   igvPorDefecto: z.number().min(0).max(100),
-  activo: z.boolean(),
 })
 
 const uploadCompanyLogoSchema = z.object({
   fileName: z.string().min(1).max(120),
   mimeType: z.string().min(3).max(100),
   base64: z.string().min(1),
-})
-
-const updateCompanyOperationModeSchema = z.object({
-  operationMode: z.enum(['PRODUCCION']),
 })
 
 const createBranchSchema = z.object({
@@ -50,6 +46,11 @@ const createBranchSchema = z.object({
     .min(2, 'El código debe tener al menos 2 caracteres.')
     .max(20, 'El código debe tener como máximo 20 caracteres.'),
   direccion: z.string().max(255).nullable().optional(),
+  ubigeo: z.string().regex(/^\d{6}$/).nullable().optional(),
+  departamento: z.string().max(80).nullable().optional(),
+  provincia: z.string().max(80).nullable().optional(),
+  distrito: z.string().max(80).nullable().optional(),
+  codigoLocalSunat: z.string().regex(/^\d{4}$/).optional(),
   telefono: z.string().max(30).nullable().optional(),
   email: z
     .string()
@@ -70,15 +71,11 @@ const updateBranchSchema = createBranchSchema
 
 export async function settingsRoutes(app: FastifyInstance) {
   app.get('/company', async (request) => getCompanyProfile(request))
+  app.get('/company/plan-usage', async (request) => getCompanyPlanUsage(request))
 
   app.put('/company', async (request) => {
     const body = updateCompanyProfileSchema.parse(request.body)
     return updateCompanyProfile(body, request)
-  })
-
-  app.patch('/company/operation-mode', async (request) => {
-    const body = updateCompanyOperationModeSchema.parse(request.body)
-    return updateCompanyOperationMode(body, request)
   })
 
   app.post('/company/logo', async (request) => {

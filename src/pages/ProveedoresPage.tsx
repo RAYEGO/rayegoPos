@@ -4,9 +4,12 @@ import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
 import {
   ChevronDown,
+  CalendarClock,
+  Clock3,
   Edit,
   Loader2,
   MoreVertical,
+  PackageCheck,
   Plus,
   Search,
   ShieldAlert,
@@ -53,16 +56,21 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/hooks/useAuth'
+import { useAuthorization } from '@/hooks/useAuthorization'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
-import {
-  supplierAlerts,
-} from '@/modules/suppliers/mock-data'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { suppliersService } from '@/services/suppliersService'
+import { documentLookupService } from '@/services/documentLookupService'
+import {
+  getSupplierDocumentError,
+  getSupplierDocumentRule,
+  isSupplierDocumentAllowed,
+} from '@shared/supplierIdentity'
 import type {
   CreateSupplierPayload,
   SupplierItem,
   SupplierStatusFilter,
+  SupplierFollowUpResponse,
   SuppliersDashboardResponse,
 } from '@/types/suppliers'
 import { toast } from 'sonner'
@@ -75,7 +83,7 @@ const optionalEmailSchema = z
 const supplierFormSchema = z.object({
   tipoPersona: z.string().min(1, 'Selecciona el tipo de persona.'),
   tipoDocumento: z.string().min(1, 'Selecciona el tipo de documento.'),
-  numeroDocumento: z.string().min(8, 'Ingresa un documento válido.').max(20),
+  numeroDocumento: z.string().trim(),
   razonSocial: z.string().min(2, 'Ingresa la razón social.').max(200),
   nombreComercial: z.string().max(200).optional(),
   contactoNombre: z.string().max(150).optional(),
@@ -85,6 +93,14 @@ const supplierFormSchema = z.object({
   ubigeo: z.string().max(6).optional(),
   observaciones: z.string().max(255).optional(),
   activo: z.boolean(),
+}).refine((values) => isSupplierDocumentAllowed(values.tipoPersona, values.tipoDocumento), {
+  path: ['tipoDocumento'],
+  message: 'Para persona jurídica, selecciona RUC.',
+}).superRefine((values, ctx) => {
+  const message = getSupplierDocumentError(values.tipoDocumento, values.numeroDocumento)
+  if (message) {
+    ctx.addIssue({ code: 'custom', path: ['numeroDocumento'], message })
+  }
 })
 
 type SupplierFormValues = z.infer<typeof supplierFormSchema>
@@ -133,12 +149,6 @@ function getSupplierStatusVariant(isActive: boolean) {
   return isActive ? 'success' : 'outline'
 }
 
-function getAlertPriorityVariant(priority: 'ALTA' | 'MEDIA' | 'BAJA') {
-  if (priority === 'ALTA') return 'warning'
-  if (priority === 'MEDIA') return 'info'
-  return 'outline'
-}
-
 function formatDateTime(value: string) {
   return new Intl.DateTimeFormat('es-PE', {
     day: '2-digit',
@@ -147,6 +157,15 @@ function formatDateTime(value: string) {
     hour: '2-digit',
     minute: '2-digit',
   }).format(new Date(value))
+}
+
+function formatExpectedDate(value: string) {
+  return new Intl.DateTimeFormat('es-PE', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${value}T12:00:00Z`))
 }
 
 function toPayload(values: SupplierFormValues): CreateSupplierPayload {
@@ -175,8 +194,11 @@ function FieldError({ message }: { message?: string }) {
 
 export function ProveedoresPage() {
   const { session } = useAuth()
+  const { can } = useAuthorization()
   const accessToken = session?.accessToken ?? ''
+  const canReadPurchases = can('compras.read')
 
+  const [activeTab, setActiveTab] = useState('padron')
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'todos' | SupplierStatusFilter>('todos')
   const [showSummary, setShowSummary] = useState(true)
@@ -186,14 +208,24 @@ export function ProveedoresPage() {
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingSupplier, setEditingSupplier] = useState<SupplierItem | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isLookingUpDocument, setIsLookingUpDocument] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SupplierItem | null>(null)
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [followUp, setFollowUp] = useState<SupplierFollowUpResponse | null>(null)
+  const [isFollowUpLoading, setIsFollowUpLoading] = useState(false)
+  const [followUpError, setFollowUpError] = useState<string | null>(null)
 
   const form = useForm<SupplierFormValues>({
     resolver: zodResolver(supplierFormSchema),
     defaultValues: defaultFormValues,
+    mode: 'onTouched',
   })
+  const personType = form.watch('tipoPersona')
+  const documentRule = getSupplierDocumentRule(form.watch('tipoDocumento'))
+  const documentTypes = dashboard.options.tiposDocumento.filter(
+    (documentType) => isSupplierDocumentAllowed(personType, documentType),
+  )
 
   const supplierMetrics = useMemo(
     () => ({
@@ -236,6 +268,31 @@ export function ProveedoresPage() {
     void loadDashboard()
   }, [loadDashboard])
 
+  useEffect(() => {
+    if (activeTab !== 'seguimiento' || !canReadPurchases || !accessToken) return
+    let isCurrent = true
+    setIsFollowUpLoading(true)
+    setFollowUpError(null)
+    void suppliersService.getFollowUp(accessToken)
+      .then((response) => {
+        if (isCurrent) setFollowUp(response)
+      })
+      .catch(async (nextError) => {
+        if (nextError instanceof ApiError && nextError.status === 401) {
+          await handleUnauthorized()
+          return
+        }
+        if (isCurrent) {
+          setFollowUpError(getApiErrorMessage(nextError))
+          setFollowUp(null)
+        }
+      })
+      .finally(() => {
+        if (isCurrent) setIsFollowUpLoading(false)
+      })
+    return () => { isCurrent = false }
+  }, [activeTab, accessToken, canReadPurchases, handleUnauthorized])
+
   function openCreateDialog() {
     setEditingSupplier(null)
     form.reset({
@@ -269,6 +326,46 @@ export function ProveedoresPage() {
   function openDeleteDialog(supplier: SupplierItem) {
     setDeleteTarget(supplier)
     setIsDeleteDialogOpen(true)
+  }
+
+  async function lookupSupplierDocument() {
+    if (!accessToken) return toast.error('La sesión no está disponible.')
+    const documentNumber = form.getValues('numeroDocumento').trim()
+    const documentType = form.getValues('tipoDocumento')
+    const expectedLength = documentType === 'DNI' ? 8 : documentType === 'RUC' ? 11 : 0
+    if (!expectedLength || !new RegExp(`^\\d{${expectedLength}}$`).test(documentNumber)) {
+      toast.error(documentType === 'DNI' ? 'Ingresa un DNI de 8 dígitos.' : 'Ingresa un RUC de 11 dígitos.')
+      return
+    }
+    setIsLookingUpDocument(true)
+    try {
+      const response = await documentLookupService.lookup(accessToken, documentNumber)
+      if (!response.found) {
+        toast.error(response.reason === 'EXTERNAL_ERROR'
+          ? 'No se pudo verificar ahora. Puedes completar los datos manualmente.'
+          : 'No se encontraron datos para ese documento. Puedes completarlos manualmente.')
+        return
+      }
+      const result = response.cliente
+      if (result.tipoDocumento === 'RUC') {
+        form.setValue('tipoPersona', 'JURIDICA', { shouldDirty: true, shouldValidate: true })
+        form.setValue('tipoDocumento', 'RUC', { shouldDirty: true, shouldValidate: true })
+        form.setValue('razonSocial', result.razonSocial ?? '', { shouldDirty: true, shouldValidate: true })
+        form.setValue('direccion', result.direccion ?? form.getValues('direccion'), { shouldDirty: true })
+      } else {
+        const personName = [result.nombres, result.apellidoPaterno, result.apellidoMaterno].filter(Boolean).join(' ')
+        form.setValue('tipoPersona', 'NATURAL', { shouldDirty: true, shouldValidate: true })
+        form.setValue('tipoDocumento', 'DNI', { shouldDirty: true, shouldValidate: true })
+        form.setValue('razonSocial', personName, { shouldDirty: true, shouldValidate: true })
+        form.setValue('contactoNombre', personName, { shouldDirty: true, shouldValidate: true })
+      }
+      form.setValue('numeroDocumento', result.numeroDocumento, { shouldDirty: true, shouldValidate: true })
+      toast.success('Documento verificado. Revisa los datos antes de guardar.')
+    } catch (error) {
+      toast.error(error instanceof Error ? `${error.message}. Puedes completar los datos manualmente.` : 'No se pudo verificar el documento. Puedes completar los datos manualmente.')
+    } finally {
+      setIsLookingUpDocument(false)
+    }
   }
 
   async function handleSaveSupplier(values: SupplierFormValues) {
@@ -392,11 +489,11 @@ export function ProveedoresPage() {
         </div>
       )}
 
-      <Tabs defaultValue="padron" className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
             <TabsTrigger value="padron">Padrón</TabsTrigger>
-            <TabsTrigger value="alertas">Alertas</TabsTrigger>
+            {canReadPurchases && <TabsTrigger value="seguimiento">Seguimiento de compras</TabsTrigger>}
           </TabsList>
           <Button type="button" size="sm" onClick={openCreateDialog}>
             <Plus className="mr-1 h-4 w-4" />
@@ -588,60 +685,79 @@ export function ProveedoresPage() {
           )}
         </TabsContent>
 
-        <TabsContent value="alertas" className="space-y-4 pt-4">
-          <Card className="p-4">
-            <p className="text-sm text-muted-foreground">
-              Vista referencial. Luego integraremos alertas reales de documentos vencidos y estado comercial.
+        <TabsContent value="seguimiento" className="space-y-4 pt-4">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">Seguimiento de compras</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Órdenes con fecha de recepción vencida o prevista para hoy que aún no se completaron.
             </p>
-          </Card>
+          </div>
 
-          <div className="md:hidden space-y-3">
-            {supplierAlerts.map((alert) => (
-              <Card key={alert.id} className="p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-foreground">{alert.title}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{alert.supplierName}</p>
-                  </div>
-                  <Badge variant={getAlertPriorityVariant(alert.priority)}>{alert.priority}</Badge>
+          {isFollowUpLoading ? (
+            <div className="flex items-center justify-center py-10"><Loader className="h-7 w-7" /></div>
+          ) : followUpError ? (
+            <div className="rounded-xl border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+              {followUpError}
+            </div>
+          ) : followUp ? (
+            <>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Card className="flex items-center gap-3 border-rose-200 bg-rose-50/50 p-4 dark:border-rose-900 dark:bg-rose-950/20">
+                  <Clock3 className="h-5 w-5 text-rose-600" />
+                  <div><p className="text-xl font-semibold">{followUp.summary.overdue}</p><p className="text-xs text-muted-foreground">Vencidas</p></div>
+                </Card>
+                <Card className="flex items-center gap-3 border-amber-200 bg-amber-50/50 p-4 dark:border-amber-900 dark:bg-amber-950/20">
+                  <CalendarClock className="h-5 w-5 text-amber-600" />
+                  <div><p className="text-xl font-semibold">{followUp.summary.dueToday}</p><p className="text-xs text-muted-foreground">Vencen hoy</p></div>
+                </Card>
+                <Card className="flex items-center gap-3 border-sky-200 bg-sky-50/50 p-4 dark:border-sky-900 dark:bg-sky-950/20">
+                  <PackageCheck className="h-5 w-5 text-sky-600" />
+                  <div><p className="text-xl font-semibold">{followUp.summary.partial}</p><p className="text-xs text-muted-foreground">Recepciones parciales</p></div>
+                </Card>
+              </div>
+
+              {followUp.items.length === 0 ? (
+                <div className="rounded-xl border border-dashed p-8 text-center">
+                  <PackageCheck className="mx-auto h-8 w-8 text-emerald-600" />
+                  <p className="mt-2 text-sm font-medium">Sin compras pendientes de seguimiento</p>
+                  <p className="mt-1 text-xs text-muted-foreground">No hay órdenes vencidas o previstas para hoy con recepción incompleta.</p>
                 </div>
-                <p className="mt-2 text-xs text-muted-foreground">{alert.note}</p>
-              </Card>
-            ))}
-          </div>
-
-          <div className="hidden md:block">
-            <Card>
-              <CardContent className="p-0">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Alerta</TableHead>
-                      <TableHead>Proveedor</TableHead>
-                      <TableHead className="hidden md:table-cell">Nota</TableHead>
-                      <TableHead>Prioridad</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {supplierAlerts.map((alert) => (
-                      <TableRow key={alert.id}>
-                        <TableCell className="font-medium text-foreground">{alert.title}</TableCell>
-                        <TableCell className="text-muted-foreground">{alert.supplierName}</TableCell>
-                        <TableCell className="hidden md:table-cell text-muted-foreground">
-                          {alert.note}
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant={getAlertPriorityVariant(alert.priority)}>
-                            {alert.priority}
+              ) : (
+                <>
+                  <div className="space-y-3 md:hidden">
+                    {followUp.items.map((item) => (
+                      <Card key={item.id} className="space-y-3 p-4">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0"><p className="font-medium">{item.supplierName}</p><p className="text-xs text-muted-foreground">{item.purchaseCode} · {item.branchName}</p></div>
+                          <Badge variant={item.daysUntilExpected < 0 ? 'warning' : item.daysUntilExpected === 0 ? 'info' : 'outline'}>
+                            {item.daysUntilExpected < 0 ? `Vencida · ${item.daysOverdue} d` : item.daysUntilExpected === 0 ? 'Vence hoy' : `Vence en ${item.daysUntilExpected} d`}
                           </Badge>
-                        </TableCell>
-                      </TableRow>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-sm">
+                          <span className="text-muted-foreground">{item.kind === 'RECEPCION_PARCIAL' ? 'Recepción parcial · faltan unidades' : 'Sin recepción registrada'}</span>
+                          <span className="text-xs text-muted-foreground">Fecha: {formatExpectedDate(item.expectedAt)}</span>
+                        </div>
+                      </Card>
                     ))}
-                  </TableBody>
-                </Table>
-              </CardContent>
-            </Card>
-          </div>
+                  </div>
+                  <div className="hidden md:block">
+                    <Card><CardContent className="p-0"><Table>
+                      <TableHeader><TableRow><TableHead>Orden / proveedor</TableHead><TableHead>Sucursal</TableHead><TableHead>Recepción esperada</TableHead><TableHead>Seguimiento</TableHead><TableHead>Estado</TableHead></TableRow></TableHeader>
+                      <TableBody>{followUp.items.map((item) => <TableRow key={item.id}>
+                        <TableCell><p className="font-medium">{item.purchaseCode}</p><p className="text-xs text-muted-foreground">{item.supplierName}</p></TableCell>
+                        <TableCell>{item.branchName}</TableCell>
+                        <TableCell>{formatExpectedDate(item.expectedAt)}</TableCell>
+                        <TableCell className="text-muted-foreground">{item.kind === 'RECEPCION_PARCIAL' ? 'Recepción parcial · faltan unidades' : 'Sin recepción registrada'}</TableCell>
+                        <TableCell><Badge variant={item.daysUntilExpected < 0 ? 'warning' : item.daysUntilExpected === 0 ? 'info' : 'outline'}>
+                          {item.daysUntilExpected < 0 ? `Vencida · ${item.daysOverdue} días` : item.daysUntilExpected === 0 ? 'Vence hoy' : `Vence en ${item.daysUntilExpected} días`}
+                        </Badge></TableCell>
+                      </TableRow>)}</TableBody>
+                    </Table></CardContent></Card>
+                  </div>
+                </>
+              )}
+            </>
+          ) : null}
         </TabsContent>
       </Tabs>
 
@@ -683,7 +799,18 @@ export function ProveedoresPage() {
                   control={form.control}
                   name="tipoPersona"
                   render={({ field }) => (
-                    <Select value={field.value} onValueChange={field.onChange}>
+                    <Select
+                      value={field.value}
+                      onValueChange={(value) => {
+                        field.onChange(value)
+                        const currentDocument = form.getValues('tipoDocumento')
+                        if (!isSupplierDocumentAllowed(value, currentDocument)) {
+                          form.setValue('tipoDocumento', 'RUC', { shouldDirty: true, shouldValidate: true })
+                          form.setValue('numeroDocumento', '', { shouldDirty: true })
+                          form.clearErrors('numeroDocumento')
+                        }
+                      }}
+                    >
                       <SelectTrigger>
                         <SelectValue placeholder="Selecciona un tipo" />
                       </SelectTrigger>
@@ -706,12 +833,21 @@ export function ProveedoresPage() {
                   control={form.control}
                   name="tipoDocumento"
                   render={({ field }) => (
-                    <Select value={field.value} onValueChange={field.onChange}>
+                    <Select
+                      value={field.value}
+                      onValueChange={(value) => {
+                        field.onChange(value)
+                        if (value !== field.value) {
+                          form.setValue('numeroDocumento', '', { shouldDirty: true })
+                          form.clearErrors('numeroDocumento')
+                        }
+                      }}
+                    >
                       <SelectTrigger>
                         <SelectValue placeholder="Selecciona un documento" />
                       </SelectTrigger>
                       <SelectContent>
-                        {dashboard.options.tiposDocumento.map((item) => (
+                        {documentTypes.map((item) => (
                           <SelectItem key={item} value={item}>
                             {item}
                           </SelectItem>
@@ -724,9 +860,28 @@ export function ProveedoresPage() {
               </div>
 
               <div className="space-y-2">
-                <label className="text-sm font-medium">Número de documento</label>
-                <Input {...form.register('numeroDocumento')} placeholder="20123456789" />
-                <FieldError message={form.formState.errors.numeroDocumento?.message} />
+                <label htmlFor="supplier-document-number" className="text-sm font-medium">Número de documento</label>
+                <div className="flex gap-2">
+                  <Input
+                    {...form.register('numeroDocumento')}
+                    id="supplier-document-number"
+                    type="text"
+                    inputMode={documentRule?.numeric ? 'numeric' : 'text'}
+                    maxLength={documentRule?.maxLength}
+                    placeholder={documentRule?.numeric ? documentRule.hint : 'Número de documento'}
+                    disabled={!documentRule}
+                    aria-invalid={!!form.formState.errors.numeroDocumento}
+                    aria-describedby="supplier-document-hint"
+                  />
+                  {(form.getValues('tipoDocumento') === 'DNI' || form.getValues('tipoDocumento') === 'RUC') ? <Button type="button" variant="outline" className="shrink-0" onClick={() => void lookupSupplierDocument()} disabled={!documentRule || isSubmitting || isLookingUpDocument}><Search className="h-4 w-4" />{isLookingUpDocument ? 'Consultando…' : 'Verificar'}</Button> : null}
+                </div>
+                <div id="supplier-document-hint">
+                  {form.formState.errors.numeroDocumento?.message ? (
+                    <FieldError message={form.formState.errors.numeroDocumento.message} />
+                  ) : (
+                    <p className="text-xs text-muted-foreground">{documentRule?.hint}</p>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2">

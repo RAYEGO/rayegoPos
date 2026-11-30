@@ -8,7 +8,6 @@ import {
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
-import { formatDateInTimeZone, isSameDateInTimeZone } from '../../lib/timeZoneDate.js'
 
 type DashboardFilters = {
   branchId?: string
@@ -46,7 +45,7 @@ function formatFullName(user: { nombres: string; apellidos: string | null }) {
 
 export async function getDashboardOverview(filters: DashboardFilters, request: FastifyRequest) {
   await requirePermission(request, 'dashboard.read')
-  const { branchId, userId } = await requireBranchAuthContext(request)
+  const { branchId } = await requireBranchAuthContext(request)
   if (filters.branchId && filters.branchId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
   }
@@ -129,7 +128,6 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
       select: {
         id: true,
         fechaApertura: true,
-        cierrePendiente: true,
         montoAperturaEfectivo: true,
         caja: {
           select: {
@@ -265,32 +263,6 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
     .filter((row) => row.stockUnits <= row.threshold)
     .sort((a, b) => a.stockUnits - b.stockUnits)
 
-  const cashClosePending = await (async () => {
-    if (!activeCashDrawer) return null
-
-    const now = new Date()
-    const closePending =
-      activeCashDrawer.cierrePendiente || !isSameDateInTimeZone(activeCashDrawer.fechaApertura, now)
-
-    if (closePending && !activeCashDrawer.cierrePendiente) {
-      await prisma.aperturaCaja.update({
-        where: { id: activeCashDrawer.id },
-        data: {
-          cierrePendiente: true,
-          updatedById: userId,
-        },
-      })
-    }
-
-    if (!closePending) return null
-
-    return {
-      openingId: activeCashDrawer.id,
-      openedAt: activeCashDrawer.fechaApertura.toISOString(),
-      openedDateLabel: formatDateInTimeZone(activeCashDrawer.fechaApertura),
-    }
-  })()
-
   const cashDrawer = activeCashDrawer
     ? (() => {
         const openingAmount = decimalToNumber(activeCashDrawer.montoAperturaEfectivo)
@@ -322,7 +294,6 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
           expectedAmount,
           countedAmount,
           differenceAmount,
-          closePending: Boolean(cashClosePending),
         }
       })()
     : null
@@ -367,7 +338,6 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
     alerts: {
       expiringLotsCount: expiringLots.length,
       lowStockProductsCount: lowStockRows.length,
-      cashClosePending,
       expiringLots: expiringLots.map((lot) => ({
         id: lot.id,
         branchName: lot.sucursal.nombre,

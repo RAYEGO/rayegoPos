@@ -77,6 +77,12 @@ model TipoEmpresaModulo {
 }
 
 model Empresa {
+  planSuscripcionId    String?                @map("plan_suscripcion_id") @db.Uuid
+  planSuscripcion      PlanSuscripcion?       @relation("PlanEmpresa", fields: [planSuscripcionId], references: [id], onDelete: SetNull)
+  movimientosCreditoFirma XmlPeruCreditoMovimiento[]
+  credencialXmlPeru      XmlPeruCredencial?
+  fondos               Fondo[]
+  operacionesFondo     OperacionFondo[]
   id                   String                 @id @default(uuid()) @db.Uuid
   tipoEmpresaId        String                 @map("tipo_empresa_id") @db.Uuid
   razonSocial          String                 @map("razon_social") @db.VarChar(200)
@@ -89,6 +95,9 @@ model Empresa {
   ubigeo               String?                @db.VarChar(6)
   monedaBase           String                 @default("PEN") @map("moneda_base") @db.VarChar(3)
   zonaHoraria          String                 @default("America/Lima") @map("zona_horaria") @db.VarChar(60)
+  afectacionIgvVentasPorDefecto AfectacionIgv   @default(GRAVADO) @map("afectacion_igv_ventas_por_defecto")
+  esDemo               Boolean                @default(false) @map("es_demo")
+  demoUsuarioActivoId  String?                @map("demo_usuario_activo_id") @db.Uuid
   activo               Boolean                @default(true)
   createdAt            DateTime               @default(now()) @map("created_at")
   updatedAt            DateTime               @updatedAt @map("updated_at")
@@ -123,11 +132,64 @@ model Empresa {
   @@index([deletedAt])
   @@index([modoOperacion])
   @@index([tipoEmpresaId])
+  @@index([planSuscripcionId])
   @@map("empresas")
+}
+
+/// Catálogo centralizado de productos administrado por Admin POS.
+model CatalogoProducto {
+  id                 String      @id @default(uuid()) @db.Uuid
+  codigo             String      @unique @db.VarChar(30)
+  nombre             String      @db.VarChar(180)
+  descripcion        String?     @db.VarChar(500)
+  concentracion      String?     @db.VarChar(120)
+  codigoBarras       String?     @map("codigo_barras") @db.VarChar(50)
+  registroSanitario  String?     @map("registro_sanitario") @db.VarChar(100)
+  categoria          String      @db.VarChar(120)
+  tipoComercial      String      @map("tipo_comercial") @db.VarChar(120)
+  principioActivo    String      @map("principio_activo") @db.VarChar(150)
+  laboratorio        String?     @db.VarChar(150)
+  unidadBaseNombre   String      @map("unidad_base_nombre") @db.VarChar(80)
+  unidadBaseSimbolo  String      @map("unidad_base_simbolo") @db.VarChar(20)
+  presentaciones    Json        @db.JsonB
+  requiereReceta     Boolean     @default(false) @map("requiere_receta")
+  esControlado       Boolean     @default(false) @map("es_controlado")
+  activo             Boolean     @default(true)
+  createdAt          DateTime    @default(now()) @map("created_at")
+  updatedAt          DateTime    @updatedAt @map("updated_at")
+  productos          Producto[]
+
+  @@index([activo, nombre])
+  @@index([codigoBarras])
+  @@map("catalogo_productos")
+}
+
+/// Paquete comercial administrado por Admin POS. No limita comprobantes emitidos.
+model PlanSuscripcion {
+  id                       String    @id @default(uuid()) @db.Uuid
+  codigo                   String    @unique @db.VarChar(40)
+  nombre                   String    @db.VarChar(100)
+  descripcion              String?   @db.VarChar(500)
+  precioMensual            Decimal   @map("precio_mensual") @db.Decimal(10, 2)
+  maxSucursales            Int       @map("max_sucursales")
+  maxUsuarios              Int       @map("max_usuarios")
+  maxCajas                 Int       @map("max_cajas")
+  precioSucursalAdicional  Decimal   @default(0) @map("precio_sucursal_adicional") @db.Decimal(10, 2)
+  activo                   Boolean   @default(true)
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+  creadoPorId              String?   @map("creado_por_id") @db.Uuid
+  updatedById              String?   @map("updated_by_id") @db.Uuid
+  empresas                 Empresa[] @relation("PlanEmpresa")
+
+  @@index([activo, nombre])
+  @@map("planes_suscripcion")
 }
 
 /// Sucursal operativa. Permite escalar de una botica única a una cadena.
 model Sucursal {
+  movimientosCreditoFirma XmlPeruCreditoMovimiento[]
+  fondo                Fondo?
   id                             String                          @id @default(uuid()) @db.Uuid
   empresaId                      String                          @map("empresa_id") @db.Uuid
   codigo                         String                          @db.VarChar(20)
@@ -136,6 +198,10 @@ model Sucursal {
   telefono                       String?                         @db.VarChar(30)
   email                          String?                         @db.VarChar(150)
   ubigeo                         String?                         @db.VarChar(6)
+  departamento                   String?                         @db.VarChar(80)
+  provincia                      String?                         @db.VarChar(80)
+  distrito                       String?                         @db.VarChar(80)
+  codigoLocalSunat               String                          @default("0000") @map("codigo_local_sunat") @db.VarChar(4)
   esPrincipal                    Boolean                         @default(false) @map("es_principal")
   activo                         Boolean                         @default(true)
   createdAt                      DateTime                        @default(now()) @map("created_at")
@@ -144,6 +210,7 @@ model Sucursal {
   createdById                    String?                         @map("created_by") @db.Uuid
   updatedById                    String?                         @map("updated_by") @db.Uuid
   cajas                          Caja[]
+  cambiosVenta                   CambioVenta[]
   cargasInventarioInicial        CargaInventarioInicial[]
   cargasInventarioInicialDetalle CargaInventarioInicialDetalle[]
   compras                        Compra[]
@@ -167,8 +234,81 @@ model Sucursal {
   @@map("sucursales")
 }
 
+/// Registro interno de recargas y consumo del paquete compartido de firmas XmlPeru.
+model XmlPeruCreditoMovimiento {
+  id             String   @id @default(uuid()) @db.Uuid
+  ventaId        String?  @unique @map("venta_id") @db.Uuid
+  notaCreditoId  String?  @unique @map("nota_credito_id") @db.Uuid
+  tipo           String   @db.VarChar(20)
+  cantidad       Decimal  @db.Decimal(12, 4)
+  costo          Decimal? @db.Decimal(12, 2)
+  referencia     String?  @db.VarChar(120)
+  observacion    String?  @db.VarChar(500)
+  fuente         String   @default("MANUAL") @db.VarChar(20)
+  empresaId      String?  @map("empresa_id") @db.Uuid
+  sucursalId     String?  @map("sucursal_id") @db.Uuid
+  creadoPorId    String?  @map("creado_por_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+  empresa        Empresa? @relation(fields: [empresaId], references: [id], onDelete: Restrict)
+  sucursal       Sucursal? @relation(fields: [sucursalId], references: [id], onDelete: Restrict)
+  venta          Venta?    @relation(fields: [ventaId], references: [id], onDelete: Restrict)
+  notaCredito    XmlPeruNotaCredito? @relation(fields: [notaCreditoId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt])
+  @@index([empresaId, sucursalId, createdAt])
+  @@index([tipo, createdAt])
+  @@map("xmlperu_credito_movimientos")
+}
+
+/// Token privado para conectar una empresa con XmlPeru; el valor siempre se almacena cifrado.
+model XmlPeruCredencial {
+  empresaId       String   @id @map("empresa_id") @db.Uuid
+  tokenCifrado    String   @map("token_cifrado") @db.Text
+  tokenIv         String   @map("token_iv") @db.VarChar(32)
+  tokenAuthTag    String   @map("token_auth_tag") @db.VarChar(32)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  actualizadoPorId String? @map("actualizado_por_id") @db.Uuid
+  empresa         Empresa  @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+
+  @@map("xmlperu_credenciales")
+}
+
+/// Costos operativos de la plataforma Rayego POS; independientes de las cajas de las empresas.
+model GastoPlataforma {
+  id             String   @id @default(uuid()) @db.Uuid
+  proveedor      String   @db.VarChar(40)
+  nombreServicio String?  @map("nombre_servicio") @db.VarChar(100)
+  concepto       String   @db.VarChar(200)
+  monto          Decimal  @db.Decimal(12, 2)
+  moneda         String   @default("PEN") @db.VarChar(3)
+  fecha          DateTime @db.Date
+  periodo        String?  @db.VarChar(7)
+  frecuencia     String   @default("UNICO") @db.VarChar(20)
+  referencia     String?  @db.VarChar(120)
+  observacion    String?  @db.VarChar(500)
+  creadoPorId    String?  @map("creado_por_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([fecha, proveedor])
+  @@index([periodo, proveedor])
+  @@map("gastos_plataforma")
+}
+
+/// Configuración global de la plataforma, independiente de las empresas cliente.
+model ConfiguracionPlataforma {
+  id               String   @id @default(uuid()) @db.Uuid
+  clave            String   @unique @db.VarChar(100)
+  valor            String?  @db.VarChar(500)
+  actualizadoPorId String?  @map("actualizado_por_id") @db.Uuid
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@map("configuracion_plataforma")
+}
+
 /// Módulo: Usuarios / Seguridad
 model Usuario {
+  movimientosFondo MovimientoFondo[]
   id                                          String                          @id @default(uuid()) @db.Uuid
   sucursalId                                  String?                         @map("sucursal_id") @db.Uuid
   username                                    String                          @unique @db.VarChar(50)
@@ -184,12 +324,16 @@ model Usuario {
   createdAt                                   DateTime                        @default(now()) @map("created_at")
   updatedAt                                   DateTime                        @updatedAt @map("updated_at")
   deletedAt                                   DateTime?                       @map("deleted_at")
+  archivedAt                                  DateTime?                       @map("archived_at")
   createdById                                 String?                         @map("created_by") @db.Uuid
   updatedById                                 String?                         @map("updated_by") @db.Uuid
   empresaId                                   String?                         @map("empresa_id") @db.Uuid
   aperturasCreadas                            AperturaCaja[]                  @relation("AperturaCajaCreatedBy")
   aperturasActualizadas                       AperturaCaja[]                  @relation("AperturaCajaUpdatedBy")
   aperturasCaja                               AperturaCaja[]                  @relation("AperturaCajaUsuario")
+  turnosCaja                                  TurnoCaja[]                     @relation("TurnoCajaUsuario")
+  turnosCajaValidados                         TurnoCaja[]                     @relation("TurnoCajaValidadoPor")
+  turnosCajaFinalizados                       TurnoCaja[]                     @relation("TurnoCajaFinalizadoPor")
   arqueosCajaCreados                          ArqueoCaja[]                    @relation("ArqueoCajaCreatedBy")
   arqueosCajaActualizados                     ArqueoCaja[]                    @relation("ArqueoCajaUpdatedBy")
   arqueosCaja                                 ArqueoCaja[]                    @relation("ArqueoCajaUsuario")
@@ -298,6 +442,12 @@ model Usuario {
   ventasCreadas                               Venta[]                         @relation("VentaCreatedBy")
   ventasActualizadas                          Venta[]                         @relation("VentaUpdatedBy")
   ventasResponsables                          Venta[]                         @relation("VentaUsuarioResponsable")
+  cambiosVentaCreados                         CambioVenta[]                   @relation("CambioVentaCreatedBy")
+  cambiosVentaActualizados                    CambioVenta[]                   @relation("CambioVentaUpdatedBy")
+  cambiosVentaEjecutados                      CambioVenta[]                   @relation("CambioVentaUsuario")
+  cambiosVentaLiquidados                      CambioVenta[]                   @relation("CambioVentaLiquidadoPor")
+  cambiosVentaLineasCreadas                   CambioVentaLinea[]              @relation("CambioVentaLineaCreatedBy")
+  cambiosVentaLineasActualizadas              CambioVentaLinea[]              @relation("CambioVentaLineaUpdatedBy")
   tecnicoPerfil                               Tecnico?                        @relation("UsuarioTecnico")
   tecnicosCreados                             Tecnico[]                       @relation("TecnicoCreatedBy")
   tecnicosActualizados                        Tecnico[]                       @relation("TecnicoUpdatedBy")
@@ -327,6 +477,7 @@ model Usuario {
   @@index([sucursalId])
   @@index([numeroDocumento])
   @@index([deletedAt])
+  @@index([archivedAt])
   @@map("usuarios")
 }
 
@@ -442,7 +593,7 @@ model RolPermiso {
 /// Módulo: Productos
 model Categoria {
   id          String      @id @default(uuid()) @db.Uuid
-  nombre      String      @unique @db.VarChar(120)
+  nombre      String      @db.VarChar(120)
   descripcion String?     @db.VarChar(255)
   activo      Boolean     @default(true)
   createdAt   DateTime    @default(now()) @map("created_at")
@@ -450,7 +601,7 @@ model Categoria {
   deletedAt   DateTime?   @map("deleted_at")
   createdById String?     @map("created_by") @db.Uuid
   updatedById String?     @map("updated_by") @db.Uuid
-  codigo      String      @unique @db.VarChar(30)
+  codigo      String      @db.VarChar(30)
   color       String?     @db.VarChar(20)
   orden       Int         @default(0)
   parentId    String?     @map("parent_id") @db.Uuid
@@ -472,7 +623,7 @@ model Categoria {
 
 model Laboratorio {
   id          String     @id @default(uuid()) @db.Uuid
-  nombre      String     @unique @db.VarChar(150)
+  nombre      String     @db.VarChar(150)
   pais        String?    @db.VarChar(80)
   descripcion String?    @db.VarChar(255)
   activo      Boolean    @default(true)
@@ -497,7 +648,7 @@ model Laboratorio {
 
 model Presentacion {
   id                          String                 @id @default(uuid()) @db.Uuid
-  nombre                      String                 @unique @db.VarChar(120)
+  nombre                      String                 @db.VarChar(120)
   descripcion                 String?                @db.VarChar(255)
   activo                      Boolean                @default(true)
   createdAt                   DateTime               @default(now()) @map("created_at")
@@ -527,9 +678,9 @@ model Presentacion {
 
 model UnidadMedida {
   id          String     @id @default(uuid()) @db.Uuid
-  codigo      String     @unique @db.VarChar(20)
-  nombre      String     @unique @db.VarChar(80)
-  simbolo     String     @unique @db.VarChar(20)
+  codigo      String     @db.VarChar(20)
+  nombre      String     @db.VarChar(80)
+  simbolo     String     @db.VarChar(20)
   descripcion String?    @db.VarChar(255)
   activo      Boolean    @default(true)
   createdAt   DateTime   @default(now()) @map("created_at")
@@ -577,7 +728,7 @@ model TipoComercial {
 
 model PrincipioActivo {
   id                 String                    @id @default(uuid()) @db.Uuid
-  nombre             String                    @unique @db.VarChar(150)
+  nombre             String                    @db.VarChar(150)
   descripcion        String?                   @db.VarChar(255)
   activo             Boolean                   @default(true)
   createdAt          DateTime                  @default(now()) @map("created_at")
@@ -606,9 +757,9 @@ model Producto {
   laboratorioId                  String?                         @map("laboratorio_id") @db.Uuid
   presentacionId                 String?                         @map("presentacion_id") @db.Uuid
   unidadMedidaId                 String                          @map("unidad_medida_id") @db.Uuid
-  sku                            String                          @unique @db.VarChar(50)
-  codigoInterno                  String?                         @unique @map("codigo_interno") @db.VarChar(50)
-  codigoBarras                   String?                         @unique @map("codigo_barras") @db.VarChar(50)
+  sku                            String                          @db.VarChar(50)
+  codigoInterno                  String?                         @map("codigo_interno") @db.VarChar(50)
+  codigoBarras                   String?                         @map("codigo_barras") @db.VarChar(50)
   nombre                         String                          @db.VarChar(180)
   descripcion                    String?                         @db.VarChar(500)
   concentracion                  String?                         @db.VarChar(120)
@@ -630,6 +781,7 @@ model Producto {
   precioVentaBlister             Decimal?                        @map("precio_venta_blister") @db.Decimal(14, 2)
   unidadesPorBlister             Int?                            @map("unidades_por_blister")
   empresaId                      String                          @map("empresa_id") @db.Uuid
+  catalogoCentralId              String?                         @map("catalogo_central_id") @db.Uuid
   compraPresentacionId           String?                         @map("compra_presentacion_id") @db.Uuid
   tipoComercialId                String?                         @map("tipo_comercial_id") @db.Uuid
   principioActivoId              String?                         @map("principio_activo_id") @db.Uuid
@@ -637,6 +789,7 @@ model Producto {
   cargasInventarioInicialDetalle CargaInventarioInicialDetalle[]
   detalleCompras                 DetalleCompra[]
   detalleVentas                  DetalleVenta[]
+  cambiosVentaLinea              CambioVentaLinea[]              @relation("CambioVentaLineaProducto")
   inventarios                    Inventario[]
   lotes                          Lote[]
   MovimientoInventario           MovimientoInventario[]
@@ -645,6 +798,7 @@ model Producto {
   presentacionesEmpaque          ProductoPresentacion[]
   principiosActivos              ProductoPrincipioActivo[]
   categoria                      Categoria                       @relation(fields: [categoriaId], references: [id])
+  catalogoCentral                CatalogoProducto?               @relation(fields: [catalogoCentralId], references: [id], onDelete: SetNull)
   compraPresentacion             Presentacion?                   @relation("ProductoCompraPresentacion", fields: [compraPresentacionId], references: [id], onDelete: Restrict)
   createdBy                      Usuario?                        @relation("ProductoCreatedBy", fields: [createdById], references: [id])
   empresa                        Empresa                         @relation(fields: [empresaId], references: [id])
@@ -657,9 +811,11 @@ model Producto {
   itemsOrdenServicio             OrdenItemServicio[]
 
   @@unique([empresaId, sku])
+  @@unique([empresaId, catalogoCentralId])
   @@unique([empresaId, codigoInterno])
   @@unique([empresaId, codigoBarras])
   @@index([empresaId])
+  @@index([catalogoCentralId])
   @@index([categoriaId, estado])
   @@index([tipoComercialId])
   @@index([principioActivoId])
@@ -811,6 +967,7 @@ model Lote {
   compraRecepcionId              String?                         @map("compra_recepcion_id") @db.Uuid
   cargasInventarioInicialDetalle CargaInventarioInicialDetalle[]
   detalleVentaLotes              DetalleVentaLote[]
+  cambiosVentaLinea              CambioVentaLinea[]              @relation("CambioVentaLineaLote")
   compraRecepcion                CompraRecepcion?                @relation(fields: [compraRecepcionId], references: [id])
   createdBy                      Usuario?                        @relation("LoteCreatedBy", fields: [createdById], references: [id])
   detalleCompra                  DetalleCompra?                  @relation(fields: [detalleCompraId], references: [id])
@@ -859,6 +1016,8 @@ model MovimientoInventario {
   loteId              String?                     @map("lote_id") @db.Uuid
   motivoId            String?                     @map("motivo_id") @db.Uuid
   detalleCompraId     String?                     @map("detalle_compra_id") @db.Uuid
+  compraRecepcionId   String?                     @map("compra_recepcion_id") @db.Uuid
+  compraRecepcion     CompraRecepcion?            @relation(fields: [compraRecepcionId], references: [id], onDelete: SetNull)
   detalleVentaId      String?                     @map("detalle_venta_id") @db.Uuid
   detalleVentaLoteId  String?                     @map("detalle_venta_lote_id") @db.Uuid
   ordenServicioId     String?                     @map("orden_servicio_id") @db.Uuid
@@ -891,6 +1050,7 @@ model MovimientoInventario {
   @@index([sucursalId, fechaMovimiento])
   @@index([productoId, fechaMovimiento])
   @@index([loteId, fechaMovimiento])
+  @@index([compraRecepcionId])
   @@index([tipo, origen])
   @@index([ordenServicioId])
   @@index([itemOrdenServicioId])
@@ -985,7 +1145,11 @@ model Proveedor {
 model Compra {
   id                   String                 @id @default(uuid()) @db.Uuid
   sucursalId           String                 @map("sucursal_id") @db.Uuid
-  proveedorId          String                 @map("proveedor_id") @db.Uuid
+  proveedorId          String?                @map("proveedor_id") @db.Uuid
+  proveedorNombre      String?                @map("proveedor_nombre") @db.VarChar(200)
+  proveedorTipoDocumento TipoDocumentoIdentidad? @map("proveedor_tipo_documento")
+  proveedorNumeroDocumento String?            @map("proveedor_numero_documento") @db.VarChar(20)
+  origenProveedor      OrigenProveedorCompra  @default(REGISTRADO) @map("origen_proveedor")
   usuarioResponsableId String                 @map("usuario_responsable_id") @db.Uuid
   fechaEmision         DateTime               @map("fecha_emision")
   fechaRecepcion       DateTime?              @map("fecha_recepcion")
@@ -1009,7 +1173,7 @@ model Compra {
   pagos                CompraPago[]
   recepciones          CompraRecepcion[]
   createdBy            Usuario?               @relation("CompraCreatedBy", fields: [createdById], references: [id])
-  proveedor            Proveedor              @relation(fields: [proveedorId], references: [id])
+  proveedor            Proveedor?             @relation(fields: [proveedorId], references: [id])
   sucursal             Sucursal               @relation(fields: [sucursalId], references: [id])
   updatedBy            Usuario?               @relation("CompraUpdatedBy", fields: [updatedById], references: [id])
   usuarioResponsable   Usuario                @relation("CompraUsuarioResponsable", fields: [usuarioResponsableId], references: [id])
@@ -1038,6 +1202,7 @@ model CompraRecepcion {
   createdBy     Usuario?  @relation("CompraRecepcionCreatedBy", fields: [createdById], references: [id])
   updatedBy     Usuario?  @relation("CompraRecepcionUpdatedBy", fields: [updatedById], references: [id])
   lotes         Lote[]
+  movimientosInventario MovimientoInventario[]
 
   @@unique([compraId, numero])
   @@index([compraId, fecha])
@@ -1052,6 +1217,7 @@ model DetalleCompra {
   cantidad              Int
   costoUnitario         Decimal                @map("costo_unitario") @db.Decimal(14, 6)
   descuentoTotal        Decimal                @default(0) @map("descuento_total") @db.Decimal(14, 2)
+  afectacionIgv         AfectacionIgv          @default(EXONERADO) @map("afectacion_igv")
   porcentajeImpuesto    Decimal?               @map("porcentaje_impuesto") @db.Decimal(7, 4)
   impuestoTotal         Decimal                @default(0) @map("impuesto_total") @db.Decimal(14, 2)
   subtotal              Decimal                @default(0) @db.Decimal(14, 2)
@@ -1083,6 +1249,10 @@ model DetalleCompra {
 
 /// Una compra puede dividirse en múltiples abonos al proveedor.
 model CompraPago {
+  fondoId           String?   @map("fondo_id") @db.Uuid
+  idempotencyKey    String?   @unique @map("idempotency_key") @db.Uuid
+  fondo             Fondo?    @relation(fields: [fondoId], references: [id])
+  movimientoFondo   MovimientoFondo?
   id                String    @id @default(uuid()) @db.Uuid
   compraId          String    @map("compra_id") @db.Uuid
   formaPagoId       String    @map("forma_pago_id") @db.Uuid
@@ -1104,6 +1274,70 @@ model CompraPago {
   @@index([formaPagoId])
   @@index([deletedAt])
   @@map("compra_pagos")
+}
+
+model Fondo {
+  id         String   @id @default(uuid()) @db.Uuid
+  empresaId  String   @map("empresa_id") @db.Uuid
+  sucursalId String?  @unique @map("sucursal_id") @db.Uuid
+  codigo     String  @db.VarChar(50)
+  nombre     String  @db.VarChar(180)
+  createdAt  DateTime @default(now()) @map("created_at")
+  empresa    Empresa @relation(fields: [empresaId], references: [id])
+  sucursal   Sucursal? @relation(fields: [sucursalId], references: [id])
+  saldos     SaldoFondo[]
+  movimientos MovimientoFondo[]
+  pagos      CompraPago[]
+
+  @@unique([empresaId, codigo])
+  @@map("fondos")
+}
+
+model SaldoFondo {
+  fondoId     String @map("fondo_id") @db.Uuid
+  formaPagoId String @map("forma_pago_id") @db.Uuid
+  saldo       Decimal @default(0) @db.Decimal(14, 2)
+  fondo       Fondo @relation(fields: [fondoId], references: [id])
+  formaPago   FormaPago @relation(fields: [formaPagoId], references: [id])
+
+  @@id([fondoId, formaPagoId])
+  @@map("saldos_fondo")
+}
+
+model OperacionFondo {
+  id             String @id @default(uuid()) @db.Uuid
+  empresaId      String @map("empresa_id") @db.Uuid
+  idempotencyKey String @unique @map("idempotency_key") @db.Uuid
+  firma          String
+  empresa        Empresa @relation(fields: [empresaId], references: [id])
+  movimientos    MovimientoFondo[]
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([empresaId])
+  @@map("operaciones_fondo")
+}
+
+model MovimientoFondo {
+  id           String @id @default(uuid()) @db.Uuid
+  fondoId      String @map("fondo_id") @db.Uuid
+  formaPagoId  String @map("forma_pago_id") @db.Uuid
+  operacionId  String? @map("operacion_id") @db.Uuid
+  compraPagoId String? @unique @map("compra_pago_id") @db.Uuid
+  usuarioId    String @map("usuario_id") @db.Uuid
+  tipo         String @db.VarChar(20)
+  monto        Decimal @db.Decimal(14, 2)
+  saldoDespues Decimal @map("saldo_despues") @db.Decimal(14, 2)
+  concepto     String @db.VarChar(255)
+  referencia   String? @db.VarChar(120)
+  createdAt    DateTime @default(now()) @map("created_at")
+  fondo        Fondo @relation(fields: [fondoId], references: [id])
+  formaPago    FormaPago @relation(fields: [formaPagoId], references: [id])
+  operacion    OperacionFondo? @relation(fields: [operacionId], references: [id])
+  compraPago   CompraPago? @relation(fields: [compraPagoId], references: [id])
+  usuario      Usuario @relation(fields: [usuarioId], references: [id])
+
+  @@index([fondoId, createdAt])
+  @@map("movimientos_fondo")
 }
 
 /// Módulo: Ventas
@@ -1170,12 +1404,35 @@ model Venta {
   deletedAt            DateTime?       @map("deleted_at")
   createdById          String?         @map("created_by") @db.Uuid
   updatedById          String?         @map("updated_by") @db.Uuid
+  turnoCajaId          String?         @map("turno_caja_id") @db.Uuid
+  aperturaCajaId       String?         @map("apertura_caja_id") @db.Uuid
+  /// Etapa 4: clave de idempotencia por intento de emisión (generada en el
+  /// cliente). Única a nivel global; los reenvíos del mismo intento se
+  /// resuelven devolviendo la venta ya creada. NULL en ventas históricas.
+  idempotencyKey         String?       @unique @map("idempotency_key") @db.VarChar(120)
+  /// Etapa 4: huella (SHA-256 hex) del payload normalizado asociada a la clave,
+  /// para detectar reutilización de la misma clave con datos distintos.
+  idempotencyFingerprint String?       @map("idempotency_fingerprint") @db.VarChar(64)
+  xmlPeruEstado          String?       @map("xmlperu_estado") @db.VarChar(32)
+  xmlPeruExternalId      String?       @map("xmlperu_external_id") @db.Uuid
+  xmlPeruEnvironment     String?       @map("xmlperu_environment") @db.VarChar(20)
+  xmlPeruFilename        String?       @map("xmlperu_filename") @db.VarChar(160)
+  xmlPeruHash            String?       @map("xmlperu_hash") @db.VarChar(128)
+  xmlPeruXml             String?       @map("xmlperu_xml") @db.Text
+  xmlPeruMensaje         String?       @map("xmlperu_mensaje") @db.Text
+  xmlPeruRespuesta       Json?         @map("xmlperu_respuesta") @db.JsonB
+  xmlPeruEmitidoAt       DateTime?     @map("xmlperu_emitido_at")
+  xmlPeruConsumo         XmlPeruCreditoMovimiento?
+  notasCredito          XmlPeruNotaCredito[]
   detalles             DetalleVenta[]
   pagos                VentaPago[]
+  cambiosVenta         CambioVenta[]   @relation("CambioVentaOriginal")
+  aperturaCaja         AperturaCaja?   @relation(fields: [aperturaCajaId], references: [id])
   cliente              Cliente?        @relation(fields: [clienteId], references: [id])
   createdBy            Usuario?        @relation("VentaCreatedBy", fields: [createdById], references: [id])
   serieDocumento       SerieDocumento? @relation(fields: [serieDocumentoId], references: [id])
   sucursal             Sucursal        @relation(fields: [sucursalId], references: [id])
+  turnoCaja            TurnoCaja?      @relation(fields: [turnoCajaId], references: [id])
   updatedBy            Usuario?        @relation("VentaUpdatedBy", fields: [updatedById], references: [id])
   usuarioResponsable   Usuario         @relation("VentaUsuarioResponsable", fields: [usuarioResponsableId], references: [id])
 
@@ -1183,8 +1440,41 @@ model Venta {
   @@index([sucursalId, fechaEmision])
   @@index([clienteId, fechaEmision])
   @@index([estado])
+  @@index([turnoCajaId])
+  @@index([aperturaCajaId])
+  @@index([xmlPeruEstado, createdAt])
   @@index([deletedAt])
   @@map("ventas")
+}
+
+/// Notas de crédito emitidas contra comprobantes de venta electrónicos.
+model XmlPeruNotaCredito {
+  id                   String   @id @default(uuid()) @db.Uuid
+  ventaId              String   @map("venta_id") @db.Uuid
+  cambioVentaId        String?  @unique @map("cambio_venta_id") @db.Uuid
+  serie                String   @db.VarChar(20)
+  numero               String   @db.VarChar(30)
+  codigoMotivo         String   @map("codigo_motivo") @db.VarChar(2)
+  descripcionMotivo    String   @map("descripcion_motivo") @db.VarChar(250)
+  estado               String   @default("PENDIENTE_FIRMA") @db.VarChar(32)
+  externalId           String?  @unique @map("xmlperu_external_id") @db.Uuid
+  environment          String?  @map("xmlperu_environment") @db.VarChar(20)
+  filename             String?  @map("xmlperu_filename") @db.VarChar(160)
+  hash                 String?  @map("xmlperu_hash") @db.VarChar(128)
+  xml                  String?  @map("xmlperu_xml") @db.Text
+  mensaje              String?  @db.Text
+  respuesta            Json?    @db.JsonB
+  emitidoAt            DateTime? @map("emitido_at")
+  createdById          String?  @map("created_by") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+  venta                Venta    @relation(fields: [ventaId], references: [id], onDelete: Restrict)
+  cambioVenta          CambioVenta? @relation(fields: [cambioVentaId], references: [id], onDelete: Restrict)
+  consumo              XmlPeruCreditoMovimiento?
+
+  @@unique([ventaId, serie, numero])
+  @@index([ventaId, createdAt])
+  @@index([estado, createdAt])
+  @@map("xmlperu_notas_credito")
 }
 
 model DetalleVenta {
@@ -1197,6 +1487,7 @@ model DetalleVenta {
   cantidad              Int
   precioUnitario        Decimal                @map("precio_unitario") @db.Decimal(14, 6)
   descuentoTotal        Decimal                @default(0) @map("descuento_total") @db.Decimal(14, 2)
+  afectacionIgv         AfectacionIgv          @default(GRAVADO) @map("afectacion_igv")
   porcentajeImpuesto    Decimal?               @map("porcentaje_impuesto") @db.Decimal(7, 4)
   impuestoTotal         Decimal                @default(0) @map("impuesto_total") @db.Decimal(14, 2)
   subtotal              Decimal                @default(0) @db.Decimal(14, 2)
@@ -1220,6 +1511,7 @@ model DetalleVenta {
   venta                 Venta                  @relation(fields: [ventaId], references: [id], onDelete: Cascade)
   lotesAsignados        DetalleVentaLote[]
   movimientosInventario MovimientoInventario[]
+  cambiosVentaLinea     CambioVentaLinea[]     @relation("CambioVentaLineaDetalleVenta")
 
   @@index([ventaId])
   @@index([productoId])
@@ -1252,7 +1544,108 @@ model DetalleVentaLote {
   @@map("detalle_venta_lote")
 }
 
+/// Módulo: Ventas — Cambio de productos vinculado a una venta emitida.
+///
+/// Es una operación SEPARADA que NO edita ni anula la venta original: la venta,
+/// sus pagos, importes e inventario permanecen intactos. Referencia la venta
+/// origen, la sucursal y el usuario que lo ejecutó, y conserva el detalle de lo
+/// que sale (DEVUELTO) y entra (ENTREGADO) en `CambioVentaLinea`.
+///
+/// Estado:
+///  - COMPLETADO: mismo costo (sin dinero) o cobro de la diferencia (mayor costo).
+///  - PENDIENTE_REEMBOLSO: menor costo; el reembolso de la diferencia queda
+///    pendiente de gestión por ADMIN/SUPERVISOR. La venta original permanece intacta.
+///  - LIQUIDADO: ADMIN/SUPERVISOR reembolsó la diferencia pendiente.
+model CambioVenta {
+  id                     String               @id @default(uuid()) @db.Uuid
+  codigo                 String               @unique @db.VarChar(30)
+  ventaOriginalId        String               @map("venta_original_id") @db.Uuid
+  sucursalId             String               @map("sucursal_id") @db.Uuid
+  usuarioId              String               @map("usuario_id") @db.Uuid
+  turnoCajaId            String?              @map("turno_caja_id") @db.Uuid
+  aperturaCajaId         String?              @map("apertura_caja_id") @db.Uuid
+  estado                 EstadoCambioVenta    @default(COMPLETADO)
+  tipoDiferencia         TipoDiferenciaCambio @default(SIN_DIFERENCIA) @map("tipo_diferencia")
+  totalDevuelto          Decimal              @default(0) @map("total_devuelto") @db.Decimal(14, 2)
+  totalEntregado         Decimal              @default(0) @map("total_entregado") @db.Decimal(14, 2)
+  montoDiferencia        Decimal              @default(0) @map("monto_diferencia") @db.Decimal(14, 2)
+  motivo                 String               @db.VarChar(255)
+  observaciones          String?              @db.VarChar(255)
+  /// Canal informado por el que se coordinó la autorización (llamada, WhatsApp,
+  /// etc.). Es informativo: la aprobación real queda asociada a la sesión del
+  /// aprobador, nunca a un identificador enviado por el cajero.
+  canalAutorizacion      String?              @map("canal_autorizacion") @db.VarChar(60)
+  liquidadoPorId         String?              @map("liquidado_por_id") @db.Uuid
+  fechaLiquidacion       DateTime?            @map("fecha_liquidacion")
+  formaPagoLiquidacionId String?              @map("forma_pago_liquidacion_id") @db.Uuid
+  /// Clave de idempotencia por intento de cambio (generada en el cliente).
+  idempotencyKey         String?              @unique @map("idempotency_key") @db.VarChar(120)
+  idempotencyFingerprint String?              @map("idempotency_fingerprint") @db.VarChar(64)
+  createdAt              DateTime             @default(now()) @map("created_at")
+  updatedAt              DateTime             @updatedAt @map("updated_at")
+  deletedAt              DateTime?            @map("deleted_at")
+  createdById            String?              @map("created_by") @db.Uuid
+  updatedById            String?              @map("updated_by") @db.Uuid
+  aperturaCaja           AperturaCaja?        @relation(fields: [aperturaCajaId], references: [id])
+  createdBy              Usuario?             @relation("CambioVentaCreatedBy", fields: [createdById], references: [id])
+  formaPagoLiquidacion   FormaPago?           @relation("CambioVentaFormaPagoLiquidacion", fields: [formaPagoLiquidacionId], references: [id])
+  liquidadoPor           Usuario?             @relation("CambioVentaLiquidadoPor", fields: [liquidadoPorId], references: [id])
+  lineas                 CambioVentaLinea[]
+  sucursal               Sucursal             @relation(fields: [sucursalId], references: [id])
+  turnoCaja              TurnoCaja?           @relation(fields: [turnoCajaId], references: [id])
+  updatedBy              Usuario?             @relation("CambioVentaUpdatedBy", fields: [updatedById], references: [id])
+  usuario                Usuario              @relation("CambioVentaUsuario", fields: [usuarioId], references: [id])
+  ventaOriginal          Venta                @relation("CambioVentaOriginal", fields: [ventaOriginalId], references: [id])
+  notaCredito            XmlPeruNotaCredito?
+
+  @@index([ventaOriginalId])
+  @@index([sucursalId, createdAt])
+  @@index([usuarioId, createdAt])
+  @@index([estado])
+  @@index([liquidadoPorId])
+  @@index([deletedAt])
+  @@map("cambios_venta")
+}
+
+/// Línea de un cambio de productos: producto que sale (DEVUELTO) o que entra
+/// (ENTREGADO), con su cantidad y valor de referencia. Para las líneas
+/// DEVUELTO, `detalleVentaId` y `loteId` apuntan a la línea y lote originales
+/// consumidos por la venta; para las ENTREGADO, referencian el producto/lote
+/// recién entregados.
+model CambioVentaLinea {
+  id             String          @id @default(uuid()) @db.Uuid
+  cambioVentaId  String          @map("cambio_venta_id") @db.Uuid
+  tipo           TipoLineaCambio
+  detalleVentaId String?         @map("detalle_venta_id") @db.Uuid
+  productoId     String?         @map("producto_id") @db.Uuid
+  loteId         String?         @map("lote_id") @db.Uuid
+  descripcion    String?         @db.VarChar(255)
+  cantidad       Int
+  precioUnitario Decimal         @map("precio_unitario") @db.Decimal(14, 6)
+  total          Decimal         @default(0) @db.Decimal(14, 2)
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+  deletedAt      DateTime?       @map("deleted_at")
+  createdById    String?         @map("created_by") @db.Uuid
+  updatedById    String?         @map("updated_by") @db.Uuid
+  cambioVenta    CambioVenta     @relation(fields: [cambioVentaId], references: [id], onDelete: Cascade)
+  createdBy      Usuario?        @relation("CambioVentaLineaCreatedBy", fields: [createdById], references: [id])
+  detalleVenta   DetalleVenta?   @relation("CambioVentaLineaDetalleVenta", fields: [detalleVentaId], references: [id])
+  lote           Lote?           @relation("CambioVentaLineaLote", fields: [loteId], references: [id])
+  producto       Producto?       @relation("CambioVentaLineaProducto", fields: [productoId], references: [id])
+  updatedBy      Usuario?        @relation("CambioVentaLineaUpdatedBy", fields: [updatedById], references: [id])
+
+  @@index([cambioVentaId])
+  @@index([detalleVentaId])
+  @@index([productoId])
+  @@index([loteId])
+  @@index([deletedAt])
+  @@map("cambios_venta_linea")
+}
+
 model FormaPago {
+  saldosFondo SaldoFondo[]
+  movimientosFondo MovimientoFondo[]
   id                   String                    @id @default(uuid()) @db.Uuid
   codigo               CodigoFormaPago           @unique
   nombre               String                    @unique @db.VarChar(80)
@@ -1267,6 +1660,7 @@ model FormaPago {
   updatedById          String?                   @map("updated_by") @db.Uuid
   compraPagos          CompraPago[]
   conciliacionesCaja   ConciliacionCajaDetalle[]
+  cambiosLiquidados    CambioVenta[]             @relation("CambioVentaFormaPagoLiquidacion")
   createdBy            Usuario?                  @relation("FormaPagoCreatedBy", fields: [createdById], references: [id])
   updatedBy            Usuario?                  @relation("FormaPagoUpdatedBy", fields: [updatedById], references: [id])
   movimientosCaja      MovimientoCaja[]
@@ -1347,15 +1741,136 @@ model AperturaCaja {
   updatedBy             Usuario?           @relation("AperturaCajaUpdatedBy", fields: [updatedById], references: [id])
   usuario               Usuario            @relation("AperturaCajaUsuario", fields: [usuarioId], references: [id])
   arqueos               ArqueoCaja[]
+  cambiosVenta          CambioVenta[]
   cierre                CierreCaja?
   conciliaciones        ConciliacionCaja[]
   movimientos           MovimientoCaja[]
+  turnos                TurnoCaja[]
+  ventas                Venta[]
 
   @@index([cajaId, estado])
   @@index([estado, cierrePendiente])
   @@index([usuarioId, fechaApertura])
   @@index([deletedAt])
   @@map("apertura_caja")
+}
+
+model TurnoCaja {
+  id              String  @id @default(uuid()) @db.Uuid
+  aperturaCajaId  String  @map("apertura_caja_id") @db.Uuid
+  usuarioId       String  @map("usuario_id") @db.Uuid
+  turnoAnteriorId String? @map("turno_anterior_id") @db.Uuid
+
+  fechaInicio DateTime  @default(now()) @map("fecha_inicio")
+  fechaFin    DateTime? @map("fecha_fin")
+
+  estado EstadoTurnoCaja @default(ACTIVO)
+
+  montoRecibido    Decimal? @map("monto_recibido") @db.Decimal(14, 2)
+  montoEntregado   Decimal? @map("monto_entregado") @db.Decimal(14, 2)
+  diferenciaRelevo Decimal? @map("diferencia_relevo") @db.Decimal(14, 2)
+  /// Regla 6 (Etapa 3C.7.3): importe contado/validado por ADMIN/SUPERVISOR,
+  /// conservado aparte de las declaraciones del saliente y del entrante.
+  montoValidado    Decimal? @map("monto_validado") @db.Decimal(14, 2)
+
+  observaciones String? @db.VarChar(255)
+
+  validadoPorId   String?   @map("validado_por_id") @db.Uuid
+  fechaValidacion DateTime? @map("fecha_validacion")
+
+  /// Etapa 3C.7.3: auditoría de la finalización del turno. `finalizadoPorId` es
+  /// el usuario que efectivamente finalizó (el propio cajero o, en una
+  /// finalización excepcional, el ADMIN/SUPERVISOR autorizado).
+  finalizadoPorId               String?  @map("finalizado_por_id") @db.Uuid
+  finalizacionExcepcional       Boolean  @default(false) @map("finalizacion_excepcional")
+  motivoFinalizacionExcepcional String?  @map("motivo_finalizacion_excepcional") @db.VarChar(255)
+  /// Conteo del responsable en una finalización excepcional. NO es la declaración
+  /// del cajero saliente (`montoEntregado`), que permanece nula en ese caso.
+  montoContadoFinalizacion      Decimal? @map("monto_contado_finalizacion") @db.Decimal(14, 2)
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  aperturaCaja  AperturaCaja @relation(fields: [aperturaCajaId], references: [id])
+  usuario       Usuario      @relation("TurnoCajaUsuario", fields: [usuarioId], references: [id])
+  validadoPor   Usuario?     @relation("TurnoCajaValidadoPor", fields: [validadoPorId], references: [id])
+  finalizadoPor Usuario?     @relation("TurnoCajaFinalizadoPor", fields: [finalizadoPorId], references: [id])
+
+  turnoAnterior    TurnoCaja?  @relation("TurnosCajaRelevo", fields: [turnoAnteriorId], references: [id])
+  turnosSiguientes TurnoCaja[] @relation("TurnosCajaRelevo")
+
+  movimientos    MovimientoCaja[]
+  resumenDigital TurnoCajaResumenDigital[]
+  ajustesDigital TurnoCajaAjusteDigital[]
+  ventas         Venta[]
+  cambiosVenta   CambioVenta[]
+
+  @@index([aperturaCajaId, estado])
+  @@index([usuarioId, fechaInicio])
+  @@index([turnoAnteriorId])
+  @@index([fechaInicio, fechaFin])
+  @@index([finalizadoPorId])
+  @@index([deletedAt])
+  @@map("turnos_caja")
+}
+
+/// Etapa 3C.7.3 — Resumen digital del turno, congelado al cierre.
+///
+/// Una fila por medio de pago digital (todos excepto EFECTIVO). Es informativo:
+/// no crea movimientos de caja, ventas ni ingresos, y nunca forma parte del
+/// efectivo esperado ni del conteo físico. Al ser un snapshot inmutable permite
+/// reportes por turno, cajero y periodo aunque el catálogo de pagos cambie.
+/// Los cambios posteriores (anulación/edición de ventas ya resumidas) se
+/// registran aparte en `TurnoCajaAjusteDigital`.
+model TurnoCajaResumenDigital {
+  id              String          @id @default(uuid()) @db.Uuid
+  turnoCajaId     String          @map("turno_caja_id") @db.Uuid
+  formaPagoId     String          @map("forma_pago_id") @db.Uuid
+  codigoFormaPago CodigoFormaPago @map("codigo_forma_pago")
+  nombreFormaPago String          @map("nombre_forma_pago") @db.VarChar(80)
+  monto           Decimal         @db.Decimal(14, 2)
+  operaciones     Int             @default(0)
+  fechaCierre     DateTime        @map("fecha_cierre")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+  deletedAt       DateTime?       @map("deleted_at")
+
+  turnoCaja TurnoCaja @relation(fields: [turnoCajaId], references: [id])
+
+  @@unique([turnoCajaId, formaPagoId])
+  @@index([turnoCajaId])
+  @@index([codigoFormaPago])
+  @@index([deletedAt])
+  @@map("turnos_caja_resumen_digital")
+}
+
+/// Etapa 3C.7.3 — Ajuste posterior al cierre del resumen digital de un turno.
+///
+/// Append-only: deja trazabilidad de la anulación o edición de ventas ya
+/// resumidas al cierre, sin sobrescribir el resumen original. `monto` es un
+/// delta con signo (negativo cuando reduce el total digital). No crea
+/// movimientos de caja ni altera el efectivo esperado ni el conteo físico.
+model TurnoCajaAjusteDigital {
+  id              String                   @id @default(uuid()) @db.Uuid
+  turnoCajaId     String                   @map("turno_caja_id") @db.Uuid
+  formaPagoId     String?                  @map("forma_pago_id") @db.Uuid
+  codigoFormaPago CodigoFormaPago?         @map("codigo_forma_pago")
+  ventaId         String?                  @map("venta_id") @db.Uuid
+  tipo            TipoAjusteResumenDigital
+  /// Delta con signo aplicado al resumen (negativo reduce el total digital).
+  monto           Decimal                  @db.Decimal(14, 2)
+  motivo          String?                  @db.VarChar(255)
+  usuarioId       String                   @map("usuario_id") @db.Uuid
+  fechaAjuste     DateTime                 @default(now()) @map("fecha_ajuste")
+  createdAt       DateTime                 @default(now()) @map("created_at")
+
+  turnoCaja TurnoCaja @relation(fields: [turnoCajaId], references: [id])
+
+  @@index([turnoCajaId, fechaAjuste])
+  @@index([formaPagoId])
+  @@index([ventaId])
+  @@map("turnos_caja_ajuste_digital")
 }
 
 model ConciliacionCaja {
@@ -1482,10 +1997,13 @@ model MovimientoCaja {
   updatedBy         Usuario?           @relation("MovimientoCajaUpdatedBy", fields: [updatedById], references: [id])
   ventaPago         VentaPago?         @relation(fields: [ventaPagoId], references: [id])
   ordenServicioPago OrdenServicioPago?
+  turnoCajaId       String?            @map("turno_caja_id") @db.Uuid
+  turnoCaja         TurnoCaja?         @relation(fields: [turnoCajaId], references: [id])
 
   @@index([aperturaCajaId, fechaMovimiento])
   @@index([formaPagoId])
   @@index([ventaPagoId])
+  @@index([turnoCajaId])
   @@index([deletedAt])
   @@map("movimientos_caja")
 }
@@ -1771,12 +2289,56 @@ enum EstadoCompraFinanciero {
   PAGADA
 }
 
+/// Origen del proveedor en una compra: ficha permanente del padrón u ocasional (solo snapshot).
+enum OrigenProveedorCompra {
+  REGISTRADO
+  OCASIONAL
+}
+
+/// Afectación tributaria del IGV en una línea de compra.
+/// Es un concepto independiente de la tasa (porcentajeImpuesto): una operación
+/// EXONERADO siempre tributa 0, aunque su tasa configurada sea mayor a 0.
+enum AfectacionIgv {
+  GRAVADO
+  EXONERADO
+  INAFECTO
+}
+
 /// Estados de una venta.
 enum EstadoVenta {
   BORRADOR
   EMITIDA
   COBRADA
   ANULADA
+}
+
+/// Estado del ciclo de vida de un cambio de productos vinculado a una venta.
+/// COMPLETADO: el cajero procesó el cambio (mismo costo o cobro de diferencia).
+/// PENDIENTE_REEMBOLSO: el reemplazo costó menos; el reembolso de la diferencia
+///   queda pendiente de gestión por ADMIN/SUPERVISOR. La venta original permanece intacta.
+/// LIQUIDADO: ADMIN/SUPERVISOR reembolsó la diferencia pendiente.
+enum EstadoCambioVenta {
+  COMPLETADO
+  PENDIENTE_REEMBOLSO
+  LIQUIDADO
+}
+
+/// Sentido monetario de la diferencia de un cambio de productos.
+/// SIN_DIFERENCIA: mismo costo, sin movimientos de dinero.
+/// COBRO_DIFERENCIA: el reemplazo costó más; se cobra solo la diferencia.
+/// REEMBOLSO_PENDIENTE: el reemplazo costó menos; la diferencia se reembolsa
+///   al liquidar (nunca de forma implícita al registrar el cambio).
+enum TipoDiferenciaCambio {
+  SIN_DIFERENCIA
+  COBRO_DIFERENCIA
+  REEMBOLSO_PENDIENTE
+}
+
+/// Rol de una línea dentro de un cambio: producto que sale (DEVUELTO) o que
+/// entra (ENTREGADO).
+enum TipoLineaCambio {
+  DEVUELTO
+  ENTREGADO
 }
 
 /// Tipos documentarios preparados para POS y facturación.
@@ -1821,6 +2383,9 @@ enum OrigenMovimientoInventario {
   INVENTARIO_INICIAL
   SERVICIO_TECNICO_CONSUMO
   SERVICIO_TECNICO_DEVOLUCION
+  /// Cambio de productos de una venta: el producto devuelto ingresa a
+  /// cuarentena (no vendible) y el producto entregado sale del stock vendible.
+  CAMBIO_PRODUCTO
 }
 
 /// Tipos de movimiento de caja.
@@ -1850,6 +2415,22 @@ enum EstadoAperturaCaja {
   ABIERTA
   CERRADA
   ANULADA
+}
+
+/// Estados de un turno de cajero dentro de una apertura física.
+enum EstadoTurnoCaja {
+  ACTIVO
+  FINALIZADO
+  PENDIENTE_VALIDACION
+  ANULADO
+}
+
+/// Etapa 3C.7.3 — Motivo de un ajuste posterior al resumen digital de un turno.
+/// ANULACION: una venta ya resumida fue anulada.
+/// EDICION: una venta ya resumida fue editada.
+enum TipoAjusteResumenDigital {
+  ANULACION
+  EDICION
 }
 
 enum EstadoCargaInventarioInicial {

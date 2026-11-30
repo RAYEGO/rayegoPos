@@ -15,7 +15,7 @@ export type AuthRole =
   | 'ALMACEN'
   | 'TECNICO'
 
-export type UserStatus = 'ACTIVO' | 'BLOQUEADO' | 'INVITADO'
+export type UserStatus = 'ACTIVO' | 'INACTIVO' | 'ARCHIVADO' | 'INVITADO'
 
 export type AuthPermission =
   | '*'
@@ -34,6 +34,8 @@ export type AuthPermission =
   | 'proveedores.manage'
   | 'caja.read'
   | 'caja.manage'
+  | 'caja.cierre.manage'
+  | 'caja.turnos.supervisar'
   | 'usuarios.read'
   | 'usuarios.manage'
   | 'sesiones.read'
@@ -66,6 +68,8 @@ export type AuthUser = {
   id: string
   email: string
   fullName: string
+  givenNames?: string
+  firstSurname?: string
   roleName: string
   companyId: string
   companyName: string

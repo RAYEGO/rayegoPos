@@ -8,6 +8,11 @@ type BranchListItem = {
   nombre: string
   codigo: string
   direccion: string | null
+  ubigeo: string | null
+  departamento: string | null
+  provincia: string | null
+  distrito: string | null
+  codigoLocalSunat: string
   telefono: string | null
   email: string | null
   activo: boolean
@@ -19,6 +24,11 @@ type CreateBranchPayload = {
   nombre: string
   codigo: string
   direccion?: string | null
+  ubigeo?: string | null
+  departamento?: string | null
+  provincia?: string | null
+  distrito?: string | null
+  codigoLocalSunat?: string
   telefono?: string | null
   email?: string | null
   activo?: boolean
@@ -27,6 +37,11 @@ type CreateBranchPayload = {
 type UpdateBranchPayload = {
   nombre?: string
   direccion?: string | null
+  ubigeo?: string | null
+  departamento?: string | null
+  provincia?: string | null
+  distrito?: string | null
+  codigoLocalSunat?: string
   telefono?: string | null
   email?: string | null
   activo?: boolean
@@ -36,10 +51,6 @@ function createHttpError(statusCode: number, message: string) {
   const error = new Error(message) as Error & { statusCode: number }
   error.statusCode = statusCode
   return error
-}
-
-function normalizeCode(code: string): string {
-  return code.trim().toUpperCase()
 }
 
 async function writeAudit(
@@ -76,7 +87,7 @@ async function writeAudit(
 }
 
 export async function listBranchesForCompany(request: FastifyRequest): Promise<BranchListItem[]> {
-  requirePermission(request, 'configuracion.read')
+  await requirePermission(request, 'configuracion.read')
   const { companyId } = await requireBranchAuthContext(request)
   return prisma.sucursal.findMany({
     where: {
@@ -88,6 +99,11 @@ export async function listBranchesForCompany(request: FastifyRequest): Promise<B
       nombre: true,
       codigo: true,
       direccion: true,
+      ubigeo: true,
+      departamento: true,
+      provincia: true,
+      distrito: true,
+      codigoLocalSunat: true,
       telefono: true,
       email: true,
       activo: true,
@@ -104,7 +120,7 @@ export async function getBranchDetail(
   branchId: string,
   request: FastifyRequest,
 ): Promise<BranchDetail> {
-  requirePermission(request, 'configuracion.read')
+  await requirePermission(request, 'configuracion.read')
   const { companyId } = await requireBranchAuthContext(request)
   const branch = await prisma.sucursal.findFirst({
     where: {
@@ -117,6 +133,11 @@ export async function getBranchDetail(
       nombre: true,
       codigo: true,
       direccion: true,
+      ubigeo: true,
+      departamento: true,
+      provincia: true,
+      distrito: true,
+      codigoLocalSunat: true,
       telefono: true,
       email: true,
       activo: true,
@@ -130,70 +151,11 @@ export async function getBranchDetail(
 }
 
 export async function createBranch(
-  payload: CreateBranchPayload,
+  _payload: CreateBranchPayload,
   request: FastifyRequest,
 ): Promise<BranchDetail> {
-  requirePermission(request, 'configuracion.read')
-  const { companyId, userId } = await requireBranchAuthContext(request)
-
-  const nombre = payload.nombre.trim()
-  const codigo = normalizeCode(payload.codigo)
-
-  if (!nombre) {
-    throw createHttpError(400, 'El nombre de la sucursal es obligatorio.')
-  }
-  if (!codigo) {
-    throw createHttpError(400, 'El código de la sucursal es obligatorio.')
-  }
-
-  const conflicting = await prisma.sucursal.findFirst({
-    where: {
-      empresaId: companyId,
-      codigo,
-      deletedAt: null,
-    },
-    select: { id: true, codigo: true },
-  })
-
-  if (conflicting) {
-    throw createHttpError(
-      409,
-      'Ya existe una sucursal con este código dentro de la empresa.',
-    )
-  }
-
-  const created = await prisma.sucursal.create({
-    data: {
-      empresaId: companyId,
-      nombre,
-      codigo,
-      direccion: payload.direccion?.trim() || null,
-      telefono: payload.telefono?.trim() || null,
-      email: payload.email?.trim() || null,
-      activo: payload.activo ?? true,
-      createdById: userId,
-      updatedById: userId,
-    },
-    select: {
-      id: true,
-      nombre: true,
-      codigo: true,
-      direccion: true,
-      telefono: true,
-      email: true,
-      activo: true,
-    },
-  })
-
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.INSERT,
-    table: 'sucursales',
-    recordId: created.id,
-    nextValue: created,
-  })
-
-  return created
+  await requirePermission(request, 'configuracion.read')
+  throw createHttpError(403, 'Solo el administrador POS puede crear sucursales.')
 }
 
 export async function updateBranch(
@@ -201,7 +163,13 @@ export async function updateBranch(
   payload: UpdateBranchPayload,
   request: FastifyRequest,
 ): Promise<BranchDetail> {
-  requirePermission(request, 'configuracion.read')
+  const auth = await requirePermission(request, 'configuracion.read')
+  if (!auth.roles.some((role) => ['ADMIN_BOTICA', 'ADMIN_EMPRESA', 'ADMIN', 'ADMIN_SERVICIO_TECNICO'].includes(role))) {
+    throw createHttpError(403, 'Solo el administrador de la empresa puede editar los datos de la sucursal.')
+  }
+  if (payload.activo !== undefined) {
+    throw createHttpError(403, 'El estado de la sucursal solo puede gestionarlo el administrador POS.')
+  }
   const { companyId, userId } = await requireBranchAuthContext(request)
 
   const existing = await prisma.sucursal.findFirst({
@@ -215,6 +183,11 @@ export async function updateBranch(
       nombre: true,
       codigo: true,
       direccion: true,
+      ubigeo: true,
+      departamento: true,
+      provincia: true,
+      distrito: true,
+      codigoLocalSunat: true,
       telefono: true,
       email: true,
       activo: true,
@@ -240,6 +213,12 @@ export async function updateBranch(
   if (Object.prototype.hasOwnProperty.call(payload, 'direccion')) {
     next.direccion = payload.direccion?.trim() || null
   }
+  for (const field of ['ubigeo', 'departamento', 'provincia', 'distrito'] as const) {
+    if (Object.prototype.hasOwnProperty.call(payload, field)) next[field] = payload[field]?.trim() || null
+  }
+  if (Object.prototype.hasOwnProperty.call(payload, 'codigoLocalSunat')) {
+    next.codigoLocalSunat = payload.codigoLocalSunat?.trim() || '0000'
+  }
   if (Object.prototype.hasOwnProperty.call(payload, 'telefono')) {
     next.telefono = payload.telefono?.trim() || null
   }
@@ -262,6 +241,11 @@ export async function updateBranch(
       nombre: true,
       codigo: true,
       direccion: true,
+      ubigeo: true,
+      departamento: true,
+      provincia: true,
+      distrito: true,
+      codigoLocalSunat: true,
       telefono: true,
       email: true,
       activo: true,
@@ -281,28 +265,9 @@ export async function updateBranch(
 }
 
 export async function toggleBranchStatus(
-  branchId: string,
+  _branchId: string,
   request: FastifyRequest,
 ): Promise<BranchDetail> {
-  requirePermission(request, 'configuracion.read')
-  const { companyId } = await requireBranchAuthContext(request)
-  const existing = await prisma.sucursal.findFirst({
-    where: {
-      id: branchId,
-      empresaId: companyId,
-      deletedAt: null,
-    },
-    select: {
-      id: true,
-      activo: true,
-    },
-  })
-  if (!existing) {
-    throw createHttpError(404, 'La sucursal no fue encontrada.')
-  }
-  return updateBranch(
-    branchId,
-    { activo: !existing.activo },
-    request,
-  )
+  await requirePermission(request, 'configuracion.read')
+  throw createHttpError(403, 'El estado de la sucursal solo puede gestionarlo el administrador POS.')
 }

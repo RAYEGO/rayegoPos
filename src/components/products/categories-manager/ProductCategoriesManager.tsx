@@ -38,6 +38,7 @@ type DeleteBlockedState = {
 }
 
 export type ProductCategoriesManagerProps = {
+  showImport?: boolean
   accessToken: string
   onCategoriesChanged?: () => void
   canManage?: boolean
@@ -59,6 +60,7 @@ export function ProductCategoriesManager({
   accessToken,
   onCategoriesChanged,
   canManage,
+  showImport = true,
 }: ProductCategoriesManagerProps) {
   const [records, setRecords] = useState<CategoryRecord[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -281,7 +283,7 @@ export function ProductCategoriesManager({
                 selected={selected}
                 disabled={canManage === false}
                 onCreate={openCreate}
-                onImport={() => setIsImportOpen(true)}
+                onImport={showImport ? () => setIsImportOpen(true) : undefined}
                 onEdit={openEdit}
                 onDuplicate={openDuplicate}
                 onToggleActive={handleToggleActive}

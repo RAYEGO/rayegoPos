@@ -1,7 +1,12 @@
-import { Prisma, TipoDocumentoIdentidad, TipoPersona } from '@prisma/client'
+import { EstadoCompra, EstadoCompraLogistico, Prisma, TipoDocumentoIdentidad, TipoPersona } from '@prisma/client'
 import type { FastifyRequest } from 'fastify'
+import { getSupplierDocumentError, isSupplierDocumentAllowed } from '../../shared/supplierIdentity.js'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
+import { getDateKeyInTimeZone } from '../../lib/timeZoneDate.js'
+import { resolveReportPeriod } from '../../lib/reportPeriod.js'
+import { canViewCompanyReports } from '../../shared/reportAccess.js'
+import { buildPurchaseCodeMap } from '../purchases/purchases.service.js'
 
 function createHttpError(statusCode: number, message: string) {
   const error = new Error(message) as Error & { statusCode: number }
@@ -135,7 +140,79 @@ export async function getSuppliersDashboard(
   }
 }
 
+export async function getSupplierFollowUp(request: FastifyRequest) {
+  await requirePermission(request, 'compras.read')
+  const ctx = await requireBranchAuthContext(request)
+  const companyId = ctx.companyId
+  if (!companyId) throw createHttpError(409, 'No hay una empresa activa en la sesión.')
+
+  const canViewAllBranches = canViewCompanyReports(ctx.roles)
+  const todayKey = getDateKeyInTimeZone(new Date())
+  const { to: todayEnd } = resolveReportPeriod({ from: todayKey, to: todayKey })
+  const purchases = await prisma.compra.findMany({
+    where: {
+      deletedAt: null,
+      sucursal: { empresaId: companyId, deletedAt: null },
+      proveedorId: { not: null },
+      estado: { notIn: [EstadoCompra.BORRADOR, EstadoCompra.ANULADA] },
+      OR: [
+        {
+          fechaRecepcion: { not: null, lte: todayEnd },
+          estadoLogistico: { notIn: [EstadoCompraLogistico.RECEPCION_COMPLETA, EstadoCompraLogistico.CANCELADA] },
+        },
+        { estadoLogistico: EstadoCompraLogistico.RECEPCION_PARCIAL },
+      ],
+      ...(!canViewAllBranches ? { sucursalId: ctx.branchId } : {}),
+    },
+    select: {
+      id: true,
+      proveedorId: true,
+      proveedor: { select: { razonSocial: true } },
+      sucursalId: true,
+      sucursal: { select: { nombre: true } },
+      fechaRecepcion: true,
+      estadoLogistico: true,
+    },
+    orderBy: [{ fechaRecepcion: 'asc' }, { createdAt: 'asc' }],
+    take: 200,
+  })
+  const purchaseCodes = await buildPurchaseCodeMap()
+  const items = purchases.flatMap((purchase) => {
+    if (!purchase.fechaRecepcion || !purchase.proveedorId) return []
+    const expectedAt = getDateKeyInTimeZone(purchase.fechaRecepcion)
+    const daysUntilExpected = Math.floor(
+      (Date.parse(`${expectedAt}T00:00:00Z`) - Date.parse(`${todayKey}T00:00:00Z`)) / 86_400_000,
+    )
+    const daysOverdue = Math.max(0, -daysUntilExpected)
+    return [{
+      id: purchase.id,
+      purchaseCode: purchaseCodes.get(purchase.id) ?? `CMP-${purchase.id.slice(0, 6).toUpperCase()}`,
+      supplierId: purchase.proveedorId,
+      supplierName: purchase.proveedor?.razonSocial ?? 'Proveedor registrado',
+      branchId: purchase.sucursalId,
+      branchName: purchase.sucursal.nombre,
+      expectedAt,
+      daysOverdue,
+      daysUntilExpected,
+      logisticsStatus: purchase.estadoLogistico,
+      kind: purchase.estadoLogistico === EstadoCompraLogistico.RECEPCION_PARCIAL
+        ? 'RECEPCION_PARCIAL' as const
+        : 'PENDIENTE_RECEPCION' as const,
+    }]
+  })
+
+  return {
+    summary: {
+      overdue: items.filter((item) => item.daysOverdue > 0).length,
+      dueToday: items.filter((item) => item.daysUntilExpected === 0).length,
+      partial: items.filter((item) => item.kind === 'RECEPCION_PARCIAL').length,
+    },
+    items,
+  }
+}
+
 export async function createSupplier(payload: CreateSupplierPayload, request: FastifyRequest) {
+  await requirePermission(request, 'proveedores.manage')
   const { userId, companyId } = await requireBranchAuthContext(request)
 
   if (!payload.razonSocial.trim()) {
@@ -144,6 +221,18 @@ export async function createSupplier(payload: CreateSupplierPayload, request: Fa
   if (!payload.numeroDocumento.trim()) {
     throw createHttpError(400, 'El número de documento es obligatorio.')
   }
+  if (!isSupplierDocumentAllowed(
+    payload.tipoPersona ?? TipoPersona.JURIDICA,
+    payload.tipoDocumento ?? TipoDocumentoIdentidad.RUC,
+  )) {
+    throw createHttpError(400, 'Una persona jurídica debe identificarse con RUC.')
+  }
+
+  const documentError = getSupplierDocumentError(
+    payload.tipoDocumento ?? TipoDocumentoIdentidad.RUC,
+    payload.numeroDocumento,
+  )
+  if (documentError) throw createHttpError(400, documentError)
 
   const existingSupplier = await prisma.proveedor.findFirst({
     where: {
@@ -187,6 +276,7 @@ export async function updateSupplier(
   payload: UpdateSupplierPayload,
   request: FastifyRequest,
 ) {
+  await requirePermission(request, 'proveedores.manage')
   const { userId, companyId } = await requireBranchAuthContext(request)
 
   const existingSupplier = await prisma.proveedor.findFirst({
@@ -199,6 +289,23 @@ export async function updateSupplier(
 
   if (!existingSupplier) {
     throw createHttpError(404, 'El proveedor no fue encontrado.')
+  }
+  const changesIdentity = payload.tipoPersona !== undefined ||
+    payload.tipoDocumento !== undefined || payload.numeroDocumento !== undefined
+  if (changesIdentity &&
+      !isSupplierDocumentAllowed(
+        payload.tipoPersona ?? existingSupplier.tipoPersona,
+        payload.tipoDocumento ?? existingSupplier.tipoDocumento,
+      )) {
+    throw createHttpError(400, 'Una persona jurídica debe identificarse con RUC.')
+  }
+
+  if (changesIdentity) {
+    const documentError = getSupplierDocumentError(
+      payload.tipoDocumento ?? existingSupplier.tipoDocumento,
+      payload.numeroDocumento ?? existingSupplier.numeroDocumento,
+    )
+    if (documentError) throw createHttpError(400, documentError)
   }
 
   if (payload.razonSocial !== undefined && !payload.razonSocial.trim()) {

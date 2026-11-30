@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { ChevronDown, Loader, Plus, X } from 'lucide-react'
+import { ChevronDown, Loader, Plus, X, Save, UserRound, Building2, IdCard, CreditCard, Search } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -20,8 +20,10 @@ import { Textarea } from '@/components/ui/textarea'
 
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { customersService } from '@/services/customersService'
+import { documentLookupService } from '@/services/documentLookupService'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import type { CreateCustomerPayload, CustomerItem } from '@/types/customers'
+import { getSupplierDocumentRule } from '@shared/supplierIdentity'
 import {
   customerFormSchema,
   defaultFormValues,
@@ -76,6 +78,7 @@ export function CustomerFormDialog({
 }: CustomerFormDialogProps) {
   const handleUnauthorized = useHandleUnauthorized('CustomerFormDialog')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isLookingUpDocument, setIsLookingUpDocument] = useState(false)
 
   const form = useForm<CustomerFormValues>({
     resolver: zodResolver(customerFormSchema),
@@ -85,11 +88,56 @@ export function CustomerFormDialog({
   const formTipoPersona = form.watch('tipoPersona')
   const formTipoDocumento = form.watch('tipoDocumento')
   const formPermitirCredito = form.watch('permitirCredito')
+  const documentRule = getSupplierDocumentRule(formTipoDocumento)
+  const availableDocuments = formTipoPersona === 'JURIDICA' ? tiposDocumento.filter((type) => type === 'RUC') : tiposDocumento
+
+  useEffect(() => {
+    if (open && formTipoPersona === 'JURIDICA' && formTipoDocumento !== 'RUC') {
+      form.setValue('tipoDocumento', 'RUC', { shouldValidate: true })
+      form.setValue('numeroDocumento', '', { shouldValidate: false })
+    }
+  }, [open, formTipoPersona, formTipoDocumento, form])
 
   const documentInputPlaceholder = useMemo(
     () => getDocumentInputPlaceholder(formTipoDocumento),
     [formTipoDocumento],
   )
+
+  async function lookupCurrentDocument() {
+    if (!accessToken) return toast.error('La sesión no está disponible.')
+    const documentNumber = form.getValues('numeroDocumento').trim()
+    const documentType = form.getValues('tipoDocumento')
+    const expectedLength = documentType === 'DNI' ? 8 : documentType === 'RUC' ? 11 : 0
+    if (!expectedLength || !new RegExp(`^\\d{${expectedLength}}$`).test(documentNumber)) {
+      toast.error(documentType === 'DNI' ? 'Ingresa un DNI de 8 dígitos.' : 'Ingresa un RUC de 11 dígitos.')
+      return
+    }
+    setIsLookingUpDocument(true)
+    try {
+      const response = await documentLookupService.lookup(accessToken, documentNumber)
+      if (!response.found) {
+        toast.error(response.reason === 'EXTERNAL_ERROR'
+          ? 'No se pudo verificar ahora. Puedes completar los datos manualmente.'
+          : 'No se encontraron datos para ese documento. Puedes completarlos manualmente.')
+        return
+      }
+      const result = response.cliente
+      form.setValue('tipoPersona', result.tipoPersona, { shouldDirty: true, shouldValidate: true })
+      form.setValue('tipoDocumento', result.tipoDocumento, { shouldDirty: true, shouldValidate: true })
+      form.setValue('numeroDocumento', result.numeroDocumento, { shouldDirty: true, shouldValidate: true })
+      if (result.tipoDocumento === 'RUC') {
+        form.setValue('razonSocial', result.razonSocial ?? '', { shouldDirty: true, shouldValidate: true })
+        form.setValue('direccion', result.direccion ?? form.getValues('direccion'), { shouldDirty: true })
+      } else {
+        form.setValue('nombres', [result.nombres, result.apellidoPaterno, result.apellidoMaterno].filter(Boolean).join(' '), { shouldDirty: true, shouldValidate: true })
+      }
+      toast.success('Documento verificado. Revisa los datos antes de guardar.')
+    } catch (error) {
+      toast.error(error instanceof Error ? `${error.message}. Puedes completar los datos manualmente.` : 'No se pudo verificar el documento. Puedes completar los datos manualmente.')
+    } finally {
+      setIsLookingUpDocument(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) return
@@ -206,9 +254,9 @@ export function CustomerFormDialog({
 
   return (
     <SidePanel open={open} onOpenChange={handleClose}>
-      <SidePanelContent className="p-0">
+      <SidePanelContent className="w-full p-0 sm:max-w-2xl">
         <form
-          className="flex h-full flex-col"
+          className="flex h-full min-h-0 flex-col"
           onSubmit={form.handleSubmit(handleSubmit)}
         >
           <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
@@ -217,8 +265,7 @@ export function CustomerFormDialog({
                 {mode === 'edit' ? 'Editar cliente' : 'Registrar cliente'}
               </p>
               <p className="text-sm text-muted-foreground">
-                Registra lo indispensable para vender rápido. Los datos del documento pueden
-                completarse automáticamente mediante consulta.
+                Documento, nombre y contacto. Configura crédito solo si lo necesitas.
               </p>
             </div>
             <SidePanelClose asChild>
@@ -229,13 +276,10 @@ export function CustomerFormDialog({
             </SidePanelClose>
           </div>
 
-          <div className="flex-1 overflow-y-auto px-6 py-4">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
             <div className="space-y-4">
               <Card className="p-4">
-                <p className="font-medium text-foreground">Datos principales</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Solo pedimos lo necesario para registrar al cliente en menos de un minuto.
-                </p>
+                <p className="flex items-center gap-2 font-medium text-foreground"><IdCard className="h-4 w-4 text-primary" />Identificación y contacto</p>
                 <div className="mt-4 grid gap-4 md:grid-cols-2">
                   <div className="space-y-2">
                     <label className="text-sm font-medium">Tipo de persona</label>
@@ -243,18 +287,12 @@ export function CustomerFormDialog({
                       control={form.control}
                       name="tipoPersona"
                       render={({ field }) => (
-                        <Select value={field.value} onValueChange={field.onChange} disabled={disabled || isSubmitting}>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Seleccionar" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {tiposPersona.map((item) => (
-                              <SelectItem key={item} value={item}>
-                                {item}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                        <div className="flex flex-wrap gap-2" role="group" aria-label="Tipo de persona">
+                          {tiposPersona.map((item) => {
+                            const Icon = item === 'JURIDICA' ? Building2 : UserRound
+                            return <Button key={item} type="button" variant={field.value === item ? 'primary' : 'outline'} className="min-h-11" aria-pressed={field.value === item} onClick={() => field.onChange(item)} disabled={disabled || isSubmitting}><Icon className="h-4 w-4" />{item === 'JURIDICA' ? 'Jurídica' : 'Natural'}</Button>
+                          })}
+                        </div>
                       )}
                     />
                     <FieldError message={form.formState.errors.tipoPersona?.message} />
@@ -271,7 +309,7 @@ export function CustomerFormDialog({
                             <SelectValue placeholder="Seleccionar" />
                           </SelectTrigger>
                           <SelectContent>
-                            {tiposDocumento.map((item) => (
+                            {availableDocuments.map((item) => (
                               <SelectItem key={item} value={item}>
                                 {item}
                               </SelectItem>
@@ -285,11 +323,17 @@ export function CustomerFormDialog({
 
                   <div className="space-y-2">
                     <label className="text-sm font-medium">Número de documento</label>
-                    <Input
-                      {...form.register('numeroDocumento')}
-                      placeholder={documentInputPlaceholder}
-                      disabled={disabled || isSubmitting}
-                    />
+                    <div className="flex gap-2">
+                      <Input
+                        {...form.register('numeroDocumento')}
+                        placeholder={documentInputPlaceholder}
+                        inputMode={documentRule?.numeric ? 'numeric' : 'text'}
+                        maxLength={documentRule?.maxLength}
+                        disabled={disabled || isSubmitting}
+                      />
+                      {(formTipoDocumento === 'DNI' || formTipoDocumento === 'RUC') ? <Button type="button" variant="outline" className="shrink-0" onClick={() => void lookupCurrentDocument()} disabled={disabled || isSubmitting || isLookingUpDocument}><Search className="h-4 w-4" />{isLookingUpDocument ? 'Consultando…' : 'Verificar'}</Button> : null}
+                    </div>
+                    <p className="text-xs text-muted-foreground">{documentRule?.hint}</p>
                     <FieldError message={form.formState.errors.numeroDocumento?.message} />
                   </div>
 
@@ -302,9 +346,6 @@ export function CustomerFormDialog({
                         disabled={disabled || isSubmitting}
                       />
                       <FieldError message={form.formState.errors.razonSocial?.message} />
-                      <p className="text-xs text-muted-foreground">
-                        Los datos del documento pueden completarse automáticamente mediante consulta.
-                      </p>
                     </div>
                   ) : (
                     <div className="space-y-2 md:col-span-2">
@@ -315,9 +356,6 @@ export function CustomerFormDialog({
                         disabled={disabled || isSubmitting}
                       />
                       <FieldError message={form.formState.errors.nombres?.message} />
-                      <p className="text-xs text-muted-foreground">
-                        Los datos del documento pueden completarse automáticamente mediante consulta.
-                      </p>
                     </div>
                   )}
 
@@ -331,37 +369,6 @@ export function CustomerFormDialog({
                     <FieldError message={form.formState.errors.telefono?.message} />
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Correo</label>
-                    <Input
-                      {...form.register('email')}
-                      type="email"
-                      placeholder="cliente@email.com"
-                      disabled={disabled || isSubmitting}
-                    />
-                    <FieldError message={form.formState.errors.email?.message} />
-                  </div>
-
-                  <div className="space-y-2 md:col-span-2">
-                    <label className="text-sm font-medium">Dirección</label>
-                    <Input
-                      {...form.register('direccion')}
-                      placeholder="Dirección (opcional)"
-                      disabled={disabled || isSubmitting}
-                    />
-                    <FieldError message={form.formState.errors.direccion?.message} />
-                  </div>
-
-                  <div className="space-y-2 md:col-span-2">
-                    <label className="text-sm font-medium">Observaciones</label>
-                    <Textarea
-                      {...form.register('observaciones')}
-                      placeholder="Notas (alergias, referencias, contacto, etc.)"
-                      className="min-h-24"
-                      disabled={disabled || isSubmitting}
-                    />
-                    <FieldError message={form.formState.errors.observaciones?.message} />
-                  </div>
                 </div>
 
                 <details className="mt-4 rounded-lg border bg-muted/20 p-3">
@@ -373,6 +380,36 @@ export function CustomerFormDialog({
                     Estos datos no son necesarios para registrar al cliente en caja.
                   </p>
                   <div className="mt-3 grid gap-4 md:grid-cols-2">
+                    <div className="space-y-2">
+                      <label className="text-sm font-medium">Correo</label>
+                      <Input
+                        {...form.register('email')}
+                        type="email"
+                        placeholder="cliente@email.com"
+                        disabled={disabled || isSubmitting}
+                      />
+                      <FieldError message={form.formState.errors.email?.message} />
+                    </div>
+                    <div className="space-y-2 md:col-span-2">
+                      <label className="text-sm font-medium">Dirección</label>
+                      <Input
+                        {...form.register('direccion')}
+                        placeholder="Dirección (opcional)"
+                        disabled={disabled || isSubmitting}
+                      />
+                      <FieldError message={form.formState.errors.direccion?.message} />
+                    </div>
+                    <div className="space-y-2 md:col-span-2">
+                      <label className="text-sm font-medium">Observaciones</label>
+                      <Textarea
+                        {...form.register('observaciones')}
+                        placeholder="Notas (alergias, referencias, contacto, etc.)"
+                        rows={2}
+                        className="min-h-16 resize-y"
+                        disabled={disabled || isSubmitting}
+                      />
+                      <FieldError message={form.formState.errors.observaciones?.message} />
+                    </div>
                     <div className="space-y-2">
                       <label className="text-sm font-medium">Fecha de nacimiento</label>
                       <Input
@@ -399,7 +436,7 @@ export function CustomerFormDialog({
               <details className="rounded-xl border bg-card p-4">
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-3">
                   <div>
-                    <p className="font-medium text-foreground">Configuración comercial</p>
+                    <p className="flex items-center gap-2 font-medium text-foreground"><CreditCard className="h-4 w-4 text-primary" />Crédito del cliente</p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       Opcional. Úsalo cuando el cliente maneje crédito.
                     </p>
@@ -412,7 +449,7 @@ export function CustomerFormDialog({
                     <div>
                       <p className="text-sm font-medium text-foreground">Permitir crédito</p>
                       <p className="text-xs text-muted-foreground">
-                        Disponible próximamente en Ventas
+                        Disponible al seleccionar este cliente en Ventas
                       </p>
                     </div>
                     <Controller
@@ -487,7 +524,7 @@ export function CustomerFormDialog({
               >
                 Cancelar
               </Button>
-              <Button type="submit" disabled={isSubmitting || disabled}>
+              <Button type="submit" variant="success" disabled={isSubmitting || disabled}>
                 {isSubmitting ? (
                   <>
                     <Loader className="h-4 w-4 text-current" />
@@ -495,7 +532,7 @@ export function CustomerFormDialog({
                   </>
                 ) : mode === 'edit' ? (
                   <>
-                    <Plus className="mr-1 h-4 w-4" />
+                    <Save className="mr-1 h-4 w-4" />
                     Guardar cambios
                   </>
                 ) : (

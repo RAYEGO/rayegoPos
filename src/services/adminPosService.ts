@@ -13,11 +13,24 @@ import type {
   ModuloCatalogoItem,
   TipoEmpresaDetail,
   TipoEmpresaListItem,
+  PlatformDashboardResponse,
+  PlatformReportFilters,
+  PlatformReportResponse,
   UpdateEmpresaAdminPayload,
   UpdateEmpresaPayload,
   UpdateTipoEmpresaModulosPayload,
   UpdateTipoEmpresaPayload,
+  XmlPeruCreditsResponse,
+  XmlPeruCredentialStatus,
+  XmlPeruCredentialValidation,
+  PlatformExpenseInput,
+  PlatformExpensesResponse,
+  SubscriptionPlan,
+  CompanySubscription,
+  CentralCatalogProduct,
+  CentralCatalogBulkPreview,
 } from '@/types/admin-pos'
+import type { CentralCatalogImportProduct } from '@shared/centralProductWorkbook'
 
 const MODULO_CATEGORIA_OPERACIONES = 'Operaciones'
 const MODULO_CATEGORIA_SEGURIDAD = 'Seguridad'
@@ -174,6 +187,92 @@ function shouldMockFallback(error: unknown): boolean {
 }
 
 export const adminPosService = {
+  async previewCentralCatalogImport(accessToken: string, products: CentralCatalogImportProduct[]): Promise<CentralCatalogBulkPreview> {
+    return apiRequest<CentralCatalogBulkPreview>('/api/admin-pos/catalog/products/import/preview', { method: 'POST', accessToken, body: { products } })
+  },
+  async importCentralCatalogProducts(accessToken: string, products: CentralCatalogImportProduct[]): Promise<CentralCatalogBulkPreview & { applied: boolean; imported?: CentralCatalogBulkPreview['rows'] }> {
+    return apiRequest<CentralCatalogBulkPreview & { applied: boolean; imported?: CentralCatalogBulkPreview['rows'] }>('/api/admin-pos/catalog/products/import', { method: 'POST', accessToken, body: { products } })
+  },
+  async getCentralCatalog(accessToken: string): Promise<CentralCatalogProduct[]> {
+    return apiRequest<CentralCatalogProduct[]>('/api/admin-pos/catalog/products', { accessToken })
+  },
+  async createCentralCatalogProduct(accessToken: string, payload: Omit<CentralCatalogProduct, 'id' | 'createdAt' | 'updatedAt' | 'descargado' | 'codigo'> & { codigo?: string }): Promise<CentralCatalogProduct> {
+    return apiRequest<CentralCatalogProduct>('/api/admin-pos/catalog/products', { method: 'POST', accessToken, body: payload })
+  },
+  async updateCentralCatalogProduct(accessToken: string, id: string, payload: Omit<CentralCatalogProduct, 'id' | 'createdAt' | 'updatedAt' | 'descargado' | 'codigo'> & { codigo?: string }): Promise<CentralCatalogProduct> {
+    return apiRequest<CentralCatalogProduct>(`/api/admin-pos/catalog/products/${id}`, { method: 'PATCH', accessToken, body: payload })
+  },
+  async listSubscriptionPlans(accessToken: string): Promise<SubscriptionPlan[]> {
+    return apiRequest<SubscriptionPlan[]>('/api/admin-pos/plans', { accessToken })
+  },
+
+  async createSubscriptionPlan(accessToken: string, payload: Omit<SubscriptionPlan, 'id' | 'empresasCount' | 'createdAt'>): Promise<SubscriptionPlan> {
+    return apiRequest<SubscriptionPlan>('/api/admin-pos/plans', { method: 'POST', accessToken, body: payload })
+  },
+
+  async updateSubscriptionPlan(accessToken: string, planId: string, payload: Partial<Omit<SubscriptionPlan, 'id' | 'codigo' | 'empresasCount' | 'createdAt'>>): Promise<SubscriptionPlan> {
+    return apiRequest<SubscriptionPlan>(`/api/admin-pos/plans/${planId}`, { method: 'PUT', accessToken, body: payload })
+  },
+
+  async getCompanySubscription(accessToken: string, empresaId: string): Promise<CompanySubscription> {
+    return apiRequest<CompanySubscription>(`/api/admin-pos/plans/empresa/${empresaId}`, { accessToken })
+  },
+
+  async assignCompanyPlan(accessToken: string, empresaId: string, planId: string | null): Promise<CompanySubscription> {
+    return apiRequest<CompanySubscription>(`/api/admin-pos/empresas/${empresaId}/plan`, { method: 'PATCH', accessToken, body: { planId } })
+  },
+
+  async getXmlPeruCredits(accessToken: string, filters: { empresaId?: string; sucursalId?: string; from?: string; to?: string }): Promise<XmlPeruCreditsResponse> {
+    const query = new URLSearchParams()
+    Object.entries(filters).forEach(([key, value]) => { if (value) query.set(key, value) })
+    return apiRequest<XmlPeruCreditsResponse>(`/api/admin-pos/xmlperu-credits${query.size ? `?${query}` : ''}`, { accessToken })
+  },
+
+  async createXmlPeruCreditMovement(accessToken: string, payload: { cantidad: number; costo?: number; referencia?: string; observacion?: string }): Promise<void> {
+    await apiRequest('/api/admin-pos/xmlperu-credits', { method: 'POST', accessToken, body: payload })
+  },
+
+  async getXmlPeruCredentials(accessToken: string): Promise<XmlPeruCredentialStatus[]> {
+    return apiRequest<XmlPeruCredentialStatus[]>('/api/admin-pos/xmlperu-credentials', { accessToken })
+  },
+
+  async saveXmlPeruCredential(accessToken: string, empresaId: string, token: string): Promise<void> {
+    await apiRequest(`/api/admin-pos/xmlperu-credentials/${empresaId}`, { method: 'PUT', accessToken, body: { token } })
+  },
+
+  async validateXmlPeruCredential(accessToken: string, empresaId: string): Promise<XmlPeruCredentialValidation> {
+    return apiRequest<XmlPeruCredentialValidation>(`/api/admin-pos/xmlperu-credentials/${empresaId}/validate`, { method: 'POST', accessToken })
+  },
+
+  async getPlatformSupportContact(accessToken: string): Promise<{ countryId: string; localNumber: string; updatedAt: string | null }> {
+    return apiRequest('/api/admin-pos/platform-settings/support-whatsapp', { accessToken })
+  },
+
+  async savePlatformSupportContact(accessToken: string, countryId: string, localNumber: string): Promise<void> {
+    await apiRequest('/api/admin-pos/platform-settings/support-whatsapp', { method: 'PUT', accessToken, body: { countryId, localNumber } })
+  },
+
+  async getPlatformExpenses(accessToken: string, filters: { from?: string; to?: string; proveedor?: string }): Promise<PlatformExpensesResponse> {
+    const query = new URLSearchParams()
+    Object.entries(filters).forEach(([key, value]) => { if (value) query.set(key, value) })
+    return apiRequest<PlatformExpensesResponse>(`/api/admin-pos/platform-expenses${query.size ? `?${query}` : ''}`, { accessToken })
+  },
+
+  async createPlatformExpense(accessToken: string, payload: PlatformExpenseInput): Promise<void> {
+    await apiRequest('/api/admin-pos/platform-expenses', { method: 'POST', accessToken, body: payload })
+  },
+
+  async getPlatformDashboard(accessToken: string): Promise<PlatformDashboardResponse> {
+    return apiRequest<PlatformDashboardResponse>('/api/admin-pos/dashboard', { accessToken })
+  },
+
+  async getPlatformReport(accessToken: string, filters: PlatformReportFilters): Promise<PlatformReportResponse> {
+    const query = new URLSearchParams({ from: filters.from, to: filters.to, estado: filters.estado ?? 'TODOS' })
+    if (filters.empresaId) query.set('empresaId', filters.empresaId)
+    if (filters.tipoEmpresaId) query.set('tipoEmpresaId', filters.tipoEmpresaId)
+    return apiRequest<PlatformReportResponse>(`/api/admin-pos/reports?${query.toString()}`, { accessToken })
+  },
+
   async listTiposEmpresa(accessToken: string): Promise<TipoEmpresaListItem[]> {
     try {
       return await apiRequest<TipoEmpresaListItem[]>('/api/admin-pos/tipos-empresa', { accessToken })
@@ -369,9 +468,38 @@ export const adminPosService = {
     })
   },
 
+  async createEmpresaSucursal(
+    accessToken: string,
+    empresaId: string,
+    payload: { codigo: string; nombre: string; direccion?: string | null; telefono?: string | null; email?: string | null },
+  ): Promise<EmpresaSucursalListItem> {
+    return apiRequest<EmpresaSucursalListItem>(`/api/admin-pos/empresas/${empresaId}/sucursales`, {
+      method: 'POST',
+      accessToken,
+      body: payload,
+    })
+  },
+
+  async updateEmpresaSucursal(
+    accessToken: string,
+    empresaId: string,
+    sucursalId: string,
+    payload: { codigo?: string; nombre?: string; direccion?: string | null; telefono?: string | null; email?: string | null },
+  ): Promise<EmpresaSucursalListItem> {
+    return apiRequest<EmpresaSucursalListItem>(`/api/admin-pos/empresas/${empresaId}/sucursales/${sucursalId}`, {
+      method: 'PUT', accessToken, body: payload,
+    })
+  },
+
   async listEmpresaAdministradores(accessToken: string, empresaId: string): Promise<EmpresaAdminListItem[]> {
     return apiRequest<EmpresaAdminListItem[]>(`/api/admin-pos/empresas/${empresaId}/administradores`, {
       accessToken,
+    })
+  },
+
+  async setDemoAccessUser(accessToken: string, empresaId: string, usuarioId: string | null): Promise<{ demoUsuarioActivoId: string | null }> {
+    return apiRequest<{ demoUsuarioActivoId: string | null }>(`/api/admin-pos/empresas/${empresaId}/demo-access`, {
+      method: 'PATCH', accessToken, body: { usuarioId },
     })
   },
 

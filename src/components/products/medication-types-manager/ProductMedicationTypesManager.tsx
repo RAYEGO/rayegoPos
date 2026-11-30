@@ -87,6 +87,7 @@ type ParsedMedicationTypeEntry = {
 }
 
 export type ProductMedicationTypesManagerProps = {
+  showImport?: boolean
   accessToken: string
   canManage?: boolean
 }
@@ -591,6 +592,7 @@ function MedicationTypeImportDialog({
 export function ProductMedicationTypesManager({
   accessToken,
   canManage,
+  showImport = true,
 }: ProductMedicationTypesManagerProps) {
   const [records, setRecords] = useState<MedicationTypeRecord[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -817,10 +819,10 @@ export function ProductMedicationTypesManager({
                     className="pl-9"
                   />
                 </div>
-                <Button type="button" variant="outline" onClick={() => setIsImportOpen(true)} disabled={canManage === false}>
+                {showImport ? (<Button type="button" variant="outline" onClick={() => setIsImportOpen(true)} disabled={canManage === false}>
                   <Upload className="mr-2 h-4 w-4" />
                   Importar
-                </Button>
+                </Button>) : null}
                 <Button type="button" onClick={openCreate} disabled={canManage === false}>
                   <Plus className="mr-2 h-4 w-4" />
                   Nuevo

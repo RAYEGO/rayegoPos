@@ -3,11 +3,30 @@ import {
   loadResolvedProjectEnvironment,
   resolveProjectEnvironment,
 } from './scripts/project-env.mjs'
+import {
+  assertTestEnvironment,
+  TEST_ENV_MODE,
+} from './scripts/test-env-guard.mjs'
 
-const resolvedEnvironment = resolveProjectEnvironment()
+const requestedEnv = process.env.RAYEGO_ENV_MODE
+
+const resolvedEnvironment = resolveProjectEnvironment(
+  requestedEnv &&
+    ['local', 'development', 'production', TEST_ENV_MODE].includes(requestedEnv)
+    ? requestedEnv
+    : null,
+)
 
 if (!resolvedEnvironment.managedPlatform) {
   loadResolvedProjectEnvironment(resolvedEnvironment)
+}
+
+// Guard del entorno de pruebas: valida las URLs EFECTIVAS (DATABASE_URL y
+// DIRECT_URL) antes de cualquier remapeo, de modo que el remap posterior
+// no pueda redirigir la conexión a un destino distinto del validado.
+// Si la validación falla, aborta antes de que Prisma se conecte.
+if (process.env.RAYEGO_ENV_MODE === TEST_ENV_MODE) {
+  assertTestEnvironment(process.env)
 }
 
 // Prisma CLI still resolves the main datasource through DATABASE_URL in some

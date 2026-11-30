@@ -8,6 +8,8 @@ import {
   PrismaClient,
   TipoItemOrdenServicio,
   EstadoOrdenServicio,
+  EstadoAperturaCaja,
+  EstadoCaja,
   OperacionCaja,
   TipoMovimientoCaja,
   TipoMovimientoInventario,
@@ -16,6 +18,7 @@ import {
 import type { FastifyRequest } from 'fastify'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
 import { prisma } from '../../lib/prisma.js'
+import { resolveTurnoCajaIdForMovement } from '../cashier/turnos.service.js'
 
 export function decimalToNumber(value: Prisma.Decimal | number | null | undefined): number {
   if (value === null || value === undefined) return 0
@@ -1425,6 +1428,8 @@ export async function registrarPagoOrden(
   if (!formaPagoId) throw UNAUTH(400, 'formaPagoId es obligatorio.')
   const fechaPago = payload.fechaPago ? new Date(payload.fechaPago) : new Date()
 
+  // El cambio de día no bloquea la apertura: el pago puede registrarse sobre una
+  // apertura abierta aunque sea de un día anterior.
   return await prisma.$transaction(async (tx: any) => {
     const orden = await tx.ordenServicio.findFirst({
       where: { id, empresaId: companyId, deletedAt: null },
@@ -1437,8 +1442,13 @@ export async function registrarPagoOrden(
     const apertura = await tx.aperturaCaja.findFirst({
       where: {
         deletedAt: null,
-        caja: { sucursalId: branchId, empresaId: companyId, activo: true },
-        estado: 'ABIERTA',
+        estado: EstadoAperturaCaja.ABIERTA,
+        caja: {
+          deletedAt: null,
+          estado: EstadoCaja.ACTIVA,
+          sucursalId: branchId,
+          sucursal: { empresaId: companyId },
+        },
       },
       orderBy: { fechaApertura: 'desc' },
     })
@@ -1460,6 +1470,13 @@ export async function registrarPagoOrden(
         `Monto S/ ${monto.toFixed(2)} excede saldo pendiente S/ ${saldo.toFixed(2)}.`,
       )
 
+    const turnoCajaId = await resolveTurnoCajaIdForMovement(tx as any, {
+      userId,
+      branchId,
+      companyId,
+      aperturaCajaId: apertura.id,
+    })
+
     const mov = await tx.movimientoCaja.create({
       data: {
         aperturaCajaId: apertura.id,
@@ -1470,6 +1487,7 @@ export async function registrarPagoOrden(
         referencia: `Pago OS ${orden.numeroOrden}`,
         formaPagoId: fp.id,
         observaciones: toOptionalString(payload.observaciones),
+        turnoCajaId,
         createdById: userId,
         updatedById: userId,
       },

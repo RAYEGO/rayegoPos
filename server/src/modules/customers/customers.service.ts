@@ -12,6 +12,8 @@ import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
 import { classifyPaymentMethod } from '../../shared/payment-catalog.js'
+import { resolveTurnoCajaIdForMovement } from '../cashier/turnos.service.js'
+import { getSupplierDocumentError, isSupplierDocumentAllowed } from '../../shared/supplierIdentity.js'
 
 type CustomersFilters = {
   search?: string
@@ -36,6 +38,15 @@ type CreateCustomerPayload = {
 }
 
 type UpdateCustomerPayload = Partial<CreateCustomerPayload> & { activo?: boolean }
+
+function validateCustomerDocument(personType: string, documentType?: string | null, number?: string | null) {
+  if (!documentType && !number) return
+  if (!isSupplierDocumentAllowed(personType, documentType ?? '')) {
+    throw createHttpError(400, 'Selecciona RUC para una persona jurídica.')
+  }
+  const error = getSupplierDocumentError(documentType ?? '', number ?? '')
+  if (error) throw createHttpError(400, error)
+}
 
 type RegisterCustomerPaymentPayload = {
   monto: number
@@ -226,7 +237,21 @@ export async function getCustomersDashboard(
     orderBy: [{ nombreCompleto: 'asc' }, { createdAt: 'desc' }],
   })
 
-  const mappedCustomers = customers.map(mapCustomer)
+  const lastPurchases = customers.length ? await prisma.venta.groupBy({
+    by: ['clienteId'],
+    where: {
+      clienteId: { in: customers.map((customer) => customer.id) },
+      deletedAt: null,
+      sucursal: { empresaId: companyId },
+      estado: { in: [EstadoVenta.EMITIDA, EstadoVenta.COBRADA] },
+    },
+    _max: { fechaEmision: true },
+  }) : []
+  const lastPurchaseByCustomer = new Map(lastPurchases.map((sale) => [sale.clienteId, sale._max.fechaEmision]))
+  const mappedCustomers = customers.map((customer) => ({
+    ...mapCustomer(customer),
+    lastPurchaseAt: lastPurchaseByCustomer.get(customer.id)?.toISOString() ?? null,
+  }))
   const totalCustomers = mappedCustomers.length
   const activeCustomers = mappedCustomers.filter((c) => c.activo).length
   const inactiveCustomers = mappedCustomers.filter((c) => !c.activo).length
@@ -252,6 +277,7 @@ export async function getCustomersDashboard(
 export async function createCustomer(payload: CreateCustomerPayload, request: FastifyRequest) {
   const { userId, companyId } = await requireBranchAuthContext(request)
   const tipoPersona = payload.tipoPersona ?? TipoPersona.NATURAL
+  validateCustomerDocument(tipoPersona, payload.tipoDocumento, payload.numeroDocumento)
 
   const normalizedDocument = toOptionalString(payload.numeroDocumento)
 
@@ -333,6 +359,10 @@ export async function updateCustomer(
   }
 
   const tipoPersona = payload.tipoPersona ?? existingCustomer.tipoPersona
+  if (payload.tipoPersona !== undefined || payload.tipoDocumento !== undefined || payload.numeroDocumento !== undefined) {
+    validateCustomerDocument(tipoPersona, payload.tipoDocumento ?? existingCustomer.tipoDocumento,
+      payload.numeroDocumento ?? existingCustomer.numeroDocumento)
+  }
   const shouldRebuildName =
     payload.tipoPersona !== undefined ||
     payload.nombres !== undefined ||
@@ -784,42 +814,8 @@ export async function registerCustomerPayment(
     select: {
       id: true,
       fechaApertura: true,
-      cierrePendiente: true,
     },
   })
-
-  function isSameDateInTimeZone(one: Date, two: Date) {
-    const oneLima = new Date(one.toLocaleString('en-US', { timeZone: 'America/Lima' }))
-    const twoLima = new Date(two.toLocaleString('en-US', { timeZone: 'America/Lima' }))
-    return (
-      oneLima.getFullYear() === twoLima.getFullYear() &&
-      oneLima.getMonth() === twoLima.getMonth() &&
-      oneLima.getDate() === twoLima.getDate()
-    )
-  }
-
-  if (pendingOpening) {
-    const now = new Date()
-    const closePending =
-      pendingOpening.cierrePendiente || !isSameDateInTimeZone(pendingOpening.fechaApertura, now)
-
-    if (closePending) {
-      if (!pendingOpening.cierrePendiente) {
-        await prisma.aperturaCaja.update({
-          where: { id: pendingOpening.id },
-          data: {
-            cierrePendiente: true,
-            updatedById: userId,
-          },
-        })
-      }
-
-      throw createHttpError(
-        409,
-        'Caja pendiente de cierre. Cierra la caja del día anterior para registrar pagos.',
-      )
-    }
-  }
 
   const isCashPayment = paymentMethod.codigo === CodigoFormaPago.EFECTIVO
 
@@ -840,7 +836,6 @@ export async function registerCustomerPayment(
           },
           estado: EstadoAperturaCaja.ABIERTA,
           deletedAt: null,
-          cierrePendiente: false,
         },
         orderBy: { fechaApertura: 'desc' },
       })) ?? null
@@ -939,6 +934,13 @@ export async function registerCustomerPayment(
         movementNotesParts.push(`Aplicado a ${createdVentaPagos.length} comprobantes`)
       }
 
+      const turnoCajaIdCliente = await resolveTurnoCajaIdForMovement(tx, {
+        userId,
+        branchId,
+        companyId,
+        aperturaCajaId: effectiveOpening.id,
+      })
+
       await tx.movimientoCaja.create({
         data: {
           aperturaCajaId: effectiveOpening.id,
@@ -949,6 +951,7 @@ export async function registerCustomerPayment(
           formaPagoId: paymentMethod.id,
           ventaPagoId: firstVentaPago?.id ?? null,
           observaciones: movementNotesParts.join(' · '),
+          turnoCajaId: turnoCajaIdCliente,
           createdById: userId,
           updatedById: userId,
         },
@@ -1199,10 +1202,14 @@ export async function lookupDocumentByNumber(
     return { source: 'local', found: true, cliente: mapCustomer(localCustomer) }
   }
 
+  return lookupExternalDocumentByNumber(normalized)
+}
+
+export async function lookupExternalDocumentByNumber(documento: string): Promise<LookupDocumentResponse> {
+  const normalized = documento.trim()
+
   const detected = detectDocumentKind(normalized)
-  if (!detected) {
-    return { source: 'local', found: false }
-  }
+  if (!detected) return { source: 'api_peru', found: false, reason: 'UNSUPPORTED_DOCUMENT_TYPE' }
 
   const token = process.env.API_PERU_API_KEY?.trim() ?? ''
   if (!token) {

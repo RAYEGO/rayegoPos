@@ -49,6 +49,7 @@ export type CustomerItem = {
   updatedAt: string
   createdByName: string | null
   updatedByName: string | null
+  lastPurchaseAt?: string | null
 }
 
 export type CustomersDashboardResponse = {

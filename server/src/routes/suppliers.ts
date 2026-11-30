@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { TipoDocumentoIdentidad, TipoPersona } from '@prisma/client'
 import {
   getSuppliersDashboard,
+  getSupplierFollowUp,
   createSupplier,
   updateSupplier,
   deleteSupplier,
@@ -32,6 +33,8 @@ const updateSupplierSchema = createSupplierSchema.partial().extend({
 })
 
 export default async function suppliersRoutes(app: FastifyInstance) {
+  app.get('/follow-up', async (request) => getSupplierFollowUp(request))
+
   app.get('/', async (request) => {
     const query = getSuppliersQuerySchema.parse(request.query)
     return getSuppliersDashboard(query, request)

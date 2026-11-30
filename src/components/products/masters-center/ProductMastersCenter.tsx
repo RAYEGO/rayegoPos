@@ -1,4 +1,6 @@
 import { ProductActivePrinciplesManager } from '@/components/products/active-principles-manager/ProductActivePrinciplesManager'
+import { useState } from 'react'
+import { MasterWorkbookToolbar } from './MasterWorkbookToolbar'
 import { ProductCategoriesManager } from '@/components/products/categories-manager/ProductCategoriesManager'
 import { ProductLaboratoriesManager } from '@/components/products/laboratories-manager/ProductLaboratoriesManager'
 import { ProductMedicationTypesManager } from '@/components/products/medication-types-manager/ProductMedicationTypesManager'
@@ -19,13 +21,16 @@ export function ProductMastersCenter({
   onMastersChanged,
   canManageMasters,
 }: ProductMastersCenterProps) {
+  const [revision, setRevision] = useState(0)
   return (
     <div className="space-y-4">
       <Card className="rounded-xl border bg-card p-5 shadow-softSm">
         <p className="text-base font-semibold text-foreground">Catálogos Maestros</p>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Mantén consistencia en la creación, edición e importación de datos usados por el módulo Productos.
-        </p>
+        <p className="mb-4 mt-1 text-sm text-muted-foreground">Un Excel para los seis catálogos. Completa solo las hojas que necesites; los códigos se generan automáticamente.</p>
+        <MasterWorkbookToolbar accessToken={accessToken} canManage={canManageMasters} onImported={() => {
+          setRevision((value) => value + 1)
+          onMastersChanged?.()
+        }} />
       </Card>
 
       <Tabs defaultValue="categorias">
@@ -41,6 +46,8 @@ export function ProductMastersCenter({
 
         <TabsContent value="categorias" className="mt-4">
           <ProductCategoriesManager
+            key={revision}
+            showImport={false}
             accessToken={accessToken}
             onCategoriesChanged={onMastersChanged}
             canManage={canManageMasters}
@@ -48,15 +55,16 @@ export function ProductMastersCenter({
         </TabsContent>
 
         <TabsContent value="laboratorios" className="mt-4">
-          <ProductLaboratoriesManager accessToken={accessToken} canManage={canManageMasters} />
+          <ProductLaboratoriesManager key={revision} showImport={false} accessToken={accessToken} canManage={canManageMasters} />
         </TabsContent>
 
         <TabsContent value="tiposMedicamento" className="mt-4">
-          <ProductMedicationTypesManager accessToken={accessToken} canManage={canManageMasters} />
+          <ProductMedicationTypesManager key={revision} showImport={false} accessToken={accessToken} canManage={canManageMasters} />
         </TabsContent>
 
         <TabsContent value="principiosActivos" className="mt-4">
           <ProductActivePrinciplesManager
+            key={revision}
             accessToken={accessToken}
             canManage={canManageMasters}
             onChanged={onMastersChanged}
@@ -64,11 +72,11 @@ export function ProductMastersCenter({
         </TabsContent>
 
         <TabsContent value="presentaciones" className="mt-4">
-          <ProductPresentationsManager accessToken={accessToken} canManage={canManageMasters} />
+          <ProductPresentationsManager key={revision} showImport={false} accessToken={accessToken} canManage={canManageMasters} />
         </TabsContent>
 
         <TabsContent value="unidadesMedida" className="mt-4">
-          <ProductUnitsManager accessToken={accessToken} canManage={canManageMasters} />
+          <ProductUnitsManager key={revision} showImport={false} accessToken={accessToken} canManage={canManageMasters} />
         </TabsContent>
 
         <TabsContent value="tiposEmpaque" className="mt-4">

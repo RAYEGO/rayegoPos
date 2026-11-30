@@ -15,6 +15,7 @@ const createAuditSchema = z.object({
 const listAuditQuerySchema = z.object({
   search: z.string().max(240).optional(),
   usuarioId: z.string().uuid().optional(),
+  branchId: z.string().uuid().optional(),
   tabla: z.string().max(120).optional(),
   accion: z
     .union([z.nativeEnum(AccionAuditoria), z.array(z.nativeEnum(AccionAuditoria)).min(1).max(24)])
@@ -33,7 +34,7 @@ const listAuditQuerySchema = z.object({
 
 export async function auditRoutes(app: FastifyInstance) {
   app.get('/', async (request, reply) => {
-    await requirePermission(request, 'auditoria.read')
+    const authCtx = await requirePermission(request, 'auditoria.read')
     const rawQuery = listAuditQuerySchema.parse(request.query)
     const normalized = {
       ...rawQuery,
@@ -62,16 +63,77 @@ export async function auditRoutes(app: FastifyInstance) {
         }
       : undefined
 
+    const isSupervisor = authCtx.roles.some((role) =>
+      ['SUPERVISOR', 'SUPERVISOR_BOTICA', 'SUPERVISOR_ST'].includes(role),
+    )
+    const effectiveBranchId = isSupervisor ? authCtx.branchId : normalized.branchId
+
+    if (normalized.branchId && isSupervisor && normalized.branchId !== authCtx.branchId) {
+      throw Object.assign(new Error('Solo puedes consultar la actividad de tu sucursal.'), {
+        statusCode: 403,
+      })
+    }
+
+    if (!authCtx.isPlatformAdmin && effectiveBranchId) {
+      const branch = await prisma.sucursal.findFirst({
+        where: {
+          id: effectiveBranchId,
+          empresaId: authCtx.companyId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      })
+      if (!branch) {
+        throw Object.assign(new Error('La sucursal seleccionada no pertenece a tu empresa.'), {
+          statusCode: 404,
+        })
+      }
+    }
+
+    const branchActorFilter = effectiveBranchId
+      ? {
+          OR: [
+            { sucursalId: effectiveBranchId },
+            {
+              usuarioSucursales: {
+                some: { sucursalId: effectiveBranchId, deletedAt: null },
+              },
+            },
+          ],
+        }
+      : undefined
+
     const where: any = {
       deletedAt: null,
+      ...(!authCtx.isPlatformAdmin
+        ? {
+            usuario: {
+              is: {
+                empresaId: authCtx.companyId,
+                ...(branchActorFilter ?? {}),
+              },
+            },
+          }
+        : effectiveBranchId
+          ? { usuario: { is: branchActorFilter } }
+          : null),
       ...(normalized.usuarioId ? { usuarioId: normalized.usuarioId } : null),
       ...(normalized.tabla ? { tabla: { equals: normalized.tabla, mode: 'insensitive' } } : null),
       ...(accionFilter ? { accion: accionFilter } : null),
       ...(normalized.fechaDesde || normalized.fechaHasta
         ? {
             fechaEvento: {
-              ...(normalized.fechaDesde ? { gte: new Date(normalized.fechaDesde) } : null),
-              ...(normalized.fechaHasta ? { lte: new Date(normalized.fechaHasta) } : null),
+              ...(normalized.fechaDesde
+                ? { gte: new Date(`${normalized.fechaDesde}T00:00:00.000-05:00`) }
+                : null),
+              ...(normalized.fechaHasta
+                ? {
+                    lt: new Date(
+                      new Date(`${normalized.fechaHasta}T00:00:00.000-05:00`).getTime() +
+                        24 * 60 * 60 * 1000,
+                    ),
+                  }
+                : null),
             },
           }
         : null),

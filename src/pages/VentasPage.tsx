@@ -1,17 +1,28 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useFieldArray, useForm, useWatch, type UseFormReturn } from 'react-hook-form'
 import { z } from 'zod'
 import {
+  ArrowLeftRight,
+  AlertTriangle,
   BadgeCheck,
+  Ban,
+  Banknote,
   Building2,
+  ChevronDown,
   CreditCard,
+  FileText,
+  FileMinus2,
+  Landmark,
   Loader2,
   Minus,
+  Percent,
   Plus,
+  ReceiptText,
   Search,
   ShoppingBasket,
   ShoppingCart,
+  Smartphone,
   Trash2,
   MoreVertical,
   History,
@@ -57,9 +68,11 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { FormPaymentMethodTwoLevelSelect } from '@/components/ui/payment-method-selector'
-import { getMethodVariant } from '@/lib/payment-methods'
+import { getMethodVariant, labelForMethodCode } from '@/lib/payment-methods'
 import { ReceiptDialog } from '@/components/sales/ReceiptDialog'
+import { SaleDetailsDialog } from '@/components/sales/SaleDetailsDialog'
+import { SaleExchangeDialog } from '@/components/sales/SaleExchangeDialog'
+import { PendingSaleExchangesCard } from '@/components/sales/PendingSaleExchangesCard'
 import { useAuth } from '@/hooks/useAuth'
 import type { AuthRole } from '@/types/auth'
 
@@ -146,14 +159,56 @@ function discountCapLabel(cap: DiscountCapResult): string {
 }
 
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { useNavigate } from 'react-router-dom'
+import { paths } from '@/routes/paths'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
+import { cashierService } from '@/services/cashierService'
 import { customersService } from '@/services/customersService'
 import { salesService } from '@/services/salesService'
+import {
+  canCancelSaleWithRoles,
+  canShowSaleCancelAction,
+  isSaleCancellableStatus,
+  resolveSaleCancelErrorMessage,
+  resolveSaleCancelSubmit,
+  SALE_CANCEL_REASON_MAX_LENGTH,
+} from '@/lib/saleCancellation'
+import { canExchangeSaleWithRoles, canShowSaleExchangeAction } from '@/lib/saleExchange'
 import { CustomerFormDialog } from '@/components/customers/CustomerFormDialog'
 import type { CustomerFormValues } from '@/components/customers/customerFormSchema'
 import type { CustomerLookupResponse, CustomerLookupApiPeruPayload } from '@/types/customers'
 import type { CreateSalePayload, SaleReceiptResponse, SalesDashboardResponse } from '@/types/sales'
 import { toast } from 'sonner'
+
+const checkoutPaymentMethods = [
+  {
+    code: 'EFECTIVO', Icon: Banknote,
+    selectedClass: 'border-emerald-600 bg-emerald-100 text-emerald-900 hover:bg-emerald-200 dark:border-emerald-400 dark:bg-emerald-950 dark:text-emerald-100 dark:hover:bg-emerald-900',
+  },
+  {
+    code: 'YAPE', Icon: Smartphone,
+    selectedClass: 'border-violet-600 bg-violet-100 text-violet-900 hover:bg-violet-200 dark:border-violet-400 dark:bg-violet-950 dark:text-violet-100 dark:hover:bg-violet-900',
+  },
+  {
+    code: 'PLIN', Icon: Smartphone,
+    selectedClass: 'border-teal-600 bg-teal-100 text-teal-900 hover:bg-teal-200 dark:border-teal-400 dark:bg-teal-950 dark:text-teal-100 dark:hover:bg-teal-900',
+  },
+  {
+    code: 'TRANSFERENCIA', Icon: Landmark,
+    selectedClass: 'border-blue-600 bg-blue-100 text-blue-900 hover:bg-blue-200 dark:border-blue-400 dark:bg-blue-950 dark:text-blue-100 dark:hover:bg-blue-900',
+  },
+  {
+    code: 'TARJETA', Icon: CreditCard,
+    selectedClass: 'border-slate-600 bg-slate-100 text-slate-900 hover:bg-slate-200 dark:border-slate-400 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800',
+  },
+] as const
+
+const checkoutReceiptTypes = [
+  { code: 'TICKET', label: 'Ticket', Icon: ReceiptText },
+  { code: 'BOLETA', label: 'Boleta', Icon: ClipboardList },
+  { code: 'FACTURA', label: 'Factura', Icon: FileText },
+] as const
 
 const saleCheckoutSchema = z.object({
   clienteId: z.string().optional(),
@@ -162,37 +217,39 @@ const saleCheckoutSchema = z.object({
   payments: z
     .array(
       z.object({
-        formaPagoId: z
-          .string()
-          .optional()
-          .refine(
-            (value) => value === undefined || value === '' || z.string().uuid().safeParse(value).success,
-            { message: 'Selecciona una forma de pago.' },
-          ),
+        formaPagoId: z.string().uuid('Selecciona un medio de pago.'),
         monto: z.number().min(0, 'El monto no puede ser negativo.'),
         referenciaExterna: z.string().max(120, 'Máximo 120 caracteres.').optional(),
         observaciones: z.string().max(255, 'Máximo 255 caracteres.').optional(),
       }),
-    )
-    .superRefine((value, ctx) => {
-      value.forEach((payment, index) => {
-        const amount = Number.isFinite(payment.monto) ? payment.monto : 0
-        if (amount > 0) {
-          const id = payment.formaPagoId ?? ''
-          if (!id || !z.string().uuid().safeParse(id).success) {
-            ctx.addIssue({
-              code: z.ZodIssueCode.custom,
-              path: [`payments.${index}.formaPagoId`],
-              message: 'Selecciona una forma de pago para el monto ingresado.',
-            })
-          }
-        }
-      })
-    })
-    .default([]),
+    ),
 })
 
 type SaleCheckoutFormValues = z.infer<typeof saleCheckoutSchema>
+
+function getCheckoutPaymentError(
+  payments: SaleCheckoutFormValues['payments'],
+  availableMethods: SalesDashboardResponse['options']['paymentMethods'],
+  total: number,
+  allowsCreditWithoutPayment: boolean,
+) {
+  if (!payments.length) {
+    return allowsCreditWithoutPayment ? null : 'Agrega un pago y selecciona su medio.'
+  }
+
+  const hasMissingMethod = payments.some(
+    (payment) => !availableMethods.some((method) => method.id === payment.formaPagoId),
+  )
+  if (hasMissingMethod) {
+    return 'Selecciona un medio para cada pago.'
+  }
+
+  if (total > 0 && payments.some((payment) => !Number.isFinite(payment.monto) || payment.monto <= 0)) {
+    return 'Ingresa un monto mayor a cero en cada pago.'
+  }
+
+  return null
+}
 
 const _ventaRapidaBaseSchema = z.object({
   descripcion: z.string().trim().min(1, 'Agrega una descripción.').max(255, 'Máximo 255 caracteres.'),
@@ -237,6 +294,8 @@ type LocalCartItemProductoRegistrado = {
   presentationOptions: LocalCartPresentationOption[]
   quantity: number
   discountTotal: number
+  afectacionIgv: 'GRAVADO' | 'EXONERADO' | 'INAFECTO'
+  porcentajeImpuesto: number
   availableUnits: number
   requiresPrescription: boolean
   isControlled: boolean
@@ -253,6 +312,8 @@ type LocalCartItemVentaRapida = {
   unitPrice: number
   quantity: number
   discountTotal: number
+  afectacionIgv: 'GRAVADO' | 'EXONERADO' | 'INAFECTO'
+  porcentajeImpuesto: number
 }
 
 type LocalCartItem = LocalCartItemProductoRegistrado | LocalCartItemVentaRapida
@@ -276,18 +337,18 @@ function makeVentaRapidaCartKey(params: { descripcion: string; simboloUnidad: st
   return `vr:${descripcion}|${simbolo}|${precio.toFixed(6)}`
 }
 
+const emptyCheckoutPayment: SaleCheckoutFormValues['payments'][number] = {
+  formaPagoId: '',
+  monto: 0,
+  referenciaExterna: '',
+  observaciones: '',
+}
+
 const defaultCheckoutFormValues: SaleCheckoutFormValues = {
   clienteId: 'SHOWROOM',
   tipoComprobante: 'TICKET',
   observaciones: '',
-  payments: [
-    {
-      formaPagoId: '',
-      monto: 0,
-      referenciaExterna: '',
-      observaciones: '',
-    },
-  ],
+  payments: [emptyCheckoutPayment],
 }
 
 const VENTA_RAPIDA_UNIDADES_MEDIDA = [
@@ -412,6 +473,12 @@ function getCartItemReservedUnits(item: LocalCartItem) {
 
 function getCartItemLineSubtotal(item: LocalCartItem) {
   return item.quantity * getCartItemUnitPrice(item) - item.discountTotal
+}
+
+function getCartItemTaxAmount(item: LocalCartItem) {
+  if (item.afectacionIgv !== 'GRAVADO' || item.porcentajeImpuesto <= 0) return 0
+  const finalAmount = getCartItemLineSubtotal(item)
+  return Number((finalAmount * item.porcentajeImpuesto / (100 + item.porcentajeImpuesto)).toFixed(2))
 }
 
 function getStockVariant(product: SalesDashboardResponse['products'][number]) {
@@ -547,11 +614,47 @@ function VentaRapidaDiscountBlock(props: {
   )
 }
 
+/**
+ * Etapa 4: genera la clave de idempotencia de un intento de emisión. Es un
+ * identificador aleatorio (UUID v4) NO derivado del contenido del carrito:
+ * dos compras legítimas idénticas reciben claves distintas y se aceptan como
+ * intenciones diferentes. Se reutiliza la misma clave en cada reintento de un
+ * mismo intento (ver `checkoutIntentRef`).
+ */
+function createSaleIdempotencyKey(): string {
+  const cryptoObj = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return cryptoObj.randomUUID()
+  }
+  // Respaldo para contextos sin `randomUUID`: UUID v4 con bytes aleatorios.
+  const bytes = new Uint8Array(16)
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes)
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256)
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 export function VentasPage() {
   const { session } = useAuth()
+  const navigate = useNavigate()
   const accessToken = session?.accessToken ?? ''
   const userRoles = (session?.user.roles ?? []) as AuthRole[]
   const discountCap = useMemo(() => resolveDiscountCapForRoles(userRoles), [userRoles])
+  const companyTypeCode = session?.user.companyTypeCode ?? null
+  // Anular ventas es una acción de supervisión: solo ADMIN/SUPERVISOR autorizado
+  // del vertical. El CAJERO conserva `ventas.manage` para emitir, pero no ve ni
+  // invoca esta acción. El servidor vuelve a comprobarlo (fuente de verdad).
+  const canCancelSales = canCancelSaleWithRoles({ roles: userRoles, companyTypeCode })
+  // Cambiar productos es una operación de mostrador: el CAJERO también puede
+  // registrarla. La sucursal y el turno activo se validan en el servidor.
+  const canExchangeSales = canExchangeSaleWithRoles({ roles: userRoles, companyTypeCode })
 
   const [dashboard, setDashboard] = useState<SalesDashboardResponse | null>(null)
   const [searchText, setSearchText] = useState('')
@@ -566,8 +669,33 @@ export function VentasPage() {
   const [isReceiptDialogOpen, setIsReceiptDialogOpen] = useState(false)
   const [receiptSale, setReceiptSale] = useState<{ id: string; code: string } | null>(null)
   const [receiptPayload, setReceiptPayload] = useState<SaleReceiptResponse | null>(null)
+  const [detailsSale, setDetailsSale] = useState<SalesDashboardResponse['recentSales'][number] | null>(null)
+  // Diálogo de anulación: la venta objetivo, el motivo obligatorio, las
+  // observaciones opcionales, el error mostrado y el bloqueo anti doble envío.
+  const [cancelTarget, setCancelTarget] = useState<SalesDashboardResponse['recentSales'][number] | null>(null)
+  const [cancelReason, setCancelReason] = useState('')
+  const [cancelObservaciones, setCancelObservaciones] = useState('')
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  const [isCancelling, setIsCancelling] = useState(false)
+  // Diálogo de CAMBIO DE PRODUCTOS: venta objetivo. La acción se muestra solo a
+  // los roles habilitados y sobre ventas no anuladas.
+  const [exchangeTarget, setExchangeTarget] = useState<
+    SalesDashboardResponse['recentSales'][number] | null
+  >(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // Etapa 4: intento de emisión en curso. Guarda la clave de idempotencia y una
+  // firma del payload para reutilizar la MISMA clave en reintentos del mismo
+  // intento (doble clic, timeout, reintento de red) y generar una clave nueva
+  // cuando el usuario modifica la venta o emite una venta distinta.
+  const checkoutIntentRef = useRef<{ key: string; signature: string } | null>(null)
+  const [saleTurnStatus, setSaleTurnStatus] = useState<'checking' | 'active' | 'missing' | 'error'>('checking')
+  const saleTurnRequest = useRef<{
+    accessToken: string
+    promise: Promise<'active' | 'missing' | 'error'>
+  } | null>(null)
   const [showSaleObservaciones, setShowSaleObservaciones] = useState(false)
+  const [isSaleDetailsExpanded, setIsSaleDetailsExpanded] = useState(false)
+  const [expandedCartDiscounts, setExpandedCartDiscounts] = useState<Record<string, boolean>>({})
   const [cartPulseNonce, setCartPulseNonce] = useState(0)
   const [isCartJustAdded, setIsCartJustAdded] = useState(false)
   const [isVentaRapidaSubmittingAnim, setIsVentaRapidaSubmittingAnim] = useState(false)
@@ -588,6 +716,59 @@ export function VentasPage() {
 
   const handleUnauthorized = useHandleUnauthorized('VentasPage')
 
+  const checkSaleTurn = useCallback(() => {
+    if (!accessToken) return Promise.resolve('error' as const)
+    const pending = saleTurnRequest.current
+    if (pending?.accessToken === accessToken) return pending.promise
+
+    const promise = (async () => {
+      try {
+        const turn = await cashierService.getActiveTurn(accessToken)
+        return turn?.estado === 'ACTIVO' ? 'active' as const : 'missing' as const
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          void handleUnauthorized(error.status, error.message, 'cashier.turn.active')
+        }
+        return 'error' as const
+      }
+    })().then((status) => {
+      if (saleTurnRequest.current?.promise === promise) {
+        saleTurnRequest.current = null
+        setSaleTurnStatus(status)
+        return status
+      }
+      return 'error' as const
+    })
+    saleTurnRequest.current = { accessToken, promise }
+    return promise
+  }, [accessToken, handleUnauthorized])
+
+  useEffect(() => {
+    setSaleTurnStatus('checking')
+    const refresh = () => { void checkSaleTurn() }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      saleTurnRequest.current = null
+    }
+  }, [checkSaleTurn])
+
+  async function ensureSaleTurn(refresh = false) {
+    if (!refresh && saleTurnStatus === 'active' && !saleTurnRequest.current) return true
+
+    const status = await checkSaleTurn()
+    if (status === 'active') return true
+
+    toast.warning(
+      status === 'missing'
+        ? 'Abre caja o inicia tu turno en Caja antes de agregar productos.'
+        : 'No pudimos comprobar tu turno de caja. Inténtalo de nuevo.',
+      { id: 'sales-active-turn-required' },
+    )
+    return false
+  }
+
   useEffect(() => {
     const handle = window.setTimeout(() => setSearchDebounced(searchText), 220)
     return () => window.clearTimeout(handle)
@@ -602,6 +783,7 @@ export function VentasPage() {
     fields: paymentFields,
     append: appendPayment,
     remove: removePayment,
+    replace: replacePayments,
   } = useFieldArray({
     control: checkoutForm.control,
     name: 'payments',
@@ -618,7 +800,8 @@ export function VentasPage() {
     },
   })
 
-  function handleAddVentaRapida(values: VentaRapidaFormValues) {
+  async function handleAddVentaRapida(values: VentaRapidaFormValues) {
+    if (!(await ensureSaleTurn())) return
     try {
       const vrGross = Number(values.precioUnitario) * Number(values.cantidad)
       const vrValidation = validateLineDiscountPercent({
@@ -660,19 +843,30 @@ export function VentasPage() {
       name: 'clienteId',
     }) ?? 'SHOWROOM'
 
+  const watchedReceiptType =
+    useWatch({
+      control: checkoutForm.control,
+      name: 'tipoComprobante',
+    }) ?? 'TICKET'
+
   const watchedSaleObservaciones =
     useWatch({
       control: checkoutForm.control,
       name: 'observaciones',
     }) ?? ''
 
-  const loadDashboard = useCallback(async () => {
+  // `silent` refresca el listado sin mostrar el loader global, de modo que la
+  // tabla no se desmonte y se conserven los filtros, la paginación y la posición
+  // de scroll tras una acción (p. ej. anular una venta).
+  const loadDashboard = useCallback(async (options: { silent?: boolean } = {}) => {
     if (!accessToken) {
       return
     }
 
-    setIsLoading(true)
-    setError(null)
+    if (!options.silent) {
+      setIsLoading(true)
+      setError(null)
+    }
 
     try {
       const response = await salesService.getDashboard(accessToken, {
@@ -686,7 +880,9 @@ export function VentasPage() {
     } catch (nextError) {
       setError(getApiErrorMessage(nextError))
     } finally {
-      setIsLoading(false)
+      if (!options.silent) {
+        setIsLoading(false)
+      }
     }
   }, [accessToken, categoryFilter, availabilityFilter, medicationTypeFilter, searchDebounced])
 
@@ -720,12 +916,17 @@ export function VentasPage() {
 
   const options = {
     branches: dashboard?.options?.branches ?? [],
+    salesTax: dashboard?.options?.salesTax ?? { afectacionPorDefecto: 'GRAVADO', porcentajePorDefecto: 18 },
+    billingSetup: dashboard?.options?.billingSetup ?? null,
     categories: dashboard?.options?.categories ?? [],
     commercialTypes: dashboard?.options?.commercialTypes ?? [],
     medicationTypes: dashboard?.options?.medicationTypes ?? [],
     customers: [...(dashboard?.options?.customers ?? []), ...recentlyCreatedCustomers],
     paymentMethods: dashboard?.options?.paymentMethods ?? [],
   }
+
+  const electronicReceiptSelected = watchedReceiptType === 'BOLETA' || watchedReceiptType === 'FACTURA'
+  const electronicReceiptBlocked = electronicReceiptSelected && options.billingSetup?.ready !== true
 
   const availableProducts = dashboard?.products ?? []
   const recentSales = dashboard?.recentSales ?? []
@@ -743,6 +944,7 @@ export function VentasPage() {
       totalUnits: cartItems.reduce((sum, item) => sum + getCartItemReservedUnits(item), 0),
       subtotal,
       total: subtotal,
+      taxTotal: Number(cartItems.reduce((sum, item) => sum + getCartItemTaxAmount(item), 0).toFixed(2)),
       prescriptionItems: pr.filter((item) => item.requiresPrescription).length,
       controlledItems: pr.filter((item) => item.isControlled).length,
     }
@@ -751,8 +953,11 @@ export function VentasPage() {
   useEffect(() => {
     if (cartItems.length === 0) {
       setIsCartPanelOpen(false)
+      replacePayments([emptyCheckoutPayment])
+      checkoutForm.setValue('tipoComprobante', defaultCheckoutFormValues.tipoComprobante)
+      setExpandedPaymentNotes({})
     }
-  }, [cartItems.length])
+  }, [cartItems.length, checkoutForm.setValue, replacePayments])
 
   useEffect(() => {
     if (cartPulseNonce === 0) return
@@ -815,7 +1020,9 @@ export function VentasPage() {
     return byName ?? null
   }, [options.customers, customerSearchClean, resolvedCustomerDocType])
 
-  const customerAutoSelectHintShown = selectedCustomer && !customerSearchClean
+  // Indicación persistente del estado "sin cliente identificado" derivada del
+  // modelo existente. Se oculta mientras hay una búsqueda de documento activa.
+  const customerShowroomHintShown = watchedCustomerId === 'SHOWROOM' && !customerSearchClean
 
   useEffect(() => {
     if (!accessToken) return
@@ -894,6 +1101,20 @@ export function VentasPage() {
     setCustomerRegisterOpen(true)
   }
 
+  // Registra de forma persistente la venta como mostrador/sin cliente
+  // identificado usando el modelo existente (`clienteId: 'SHOWROOM'`) y limpia
+  // la consulta de documento (texto, tipo, carga, error y resultado) con el
+  // mismo mecanismo que el alta de cliente. No toca el carrito ni otros datos
+  // de venta. El toast queda solo como confirmación adicional.
+  function selectShowroomSale() {
+    checkoutForm.setValue('clienteId', 'SHOWROOM', { shouldDirty: false })
+    setCustomerSearchInput('')
+    setCustomerManualDocType('')
+    setCustomerLookupLoading(false)
+    setCustomerLookupResult(null)
+    toast.info('Venta mostrador seleccionada.')
+  }
+
   const customerAllowsCredit = selectedCustomer?.permitirCredito ?? false
   const availableCreditAmount =
     selectedCustomer && customerAllowsCredit
@@ -901,8 +1122,16 @@ export function VentasPage() {
       : 0
 
   const requiresFullPayment = watchedCustomerId === 'SHOWROOM' || !customerAllowsCredit
+  const allowsCreditWithoutPayment = customerAllowsCredit && cartMetrics.total <= availableCreditAmount
 
-  const paymentBlockingMessage =
+  const paymentEntryError = getCheckoutPaymentError(
+    watchedPayments,
+    options.paymentMethods,
+    cartMetrics.total,
+    allowsCreditWithoutPayment,
+  )
+
+  const paymentBalanceError =
     requiresFullPayment && estimatedOutstanding > 0
       ? watchedCustomerId === 'SHOWROOM'
         ? 'Las ventas de mostrador deben quedar completamente pagadas.'
@@ -910,6 +1139,8 @@ export function VentasPage() {
       : customerAllowsCredit && estimatedOutstanding > availableCreditAmount
         ? 'El saldo pendiente supera el límite de crédito disponible del cliente.'
         : null
+
+  const paymentBlockingMessage = paymentEntryError ?? paymentBalanceError
 
   function syncCartWithProduct(
     current: LocalCartItemProductoRegistrado,
@@ -940,9 +1171,9 @@ export function VentasPage() {
       presentationOptions.length > 0
         ? presentationOptions.some((option) => option.id === current.presentationId)
           ? current.presentationId
-          : presentationOptions.find((option) => option.id === basePresentationId)?.id ??
-            presentationOptions[0]?.id ??
-            null
+          : presentationOptions.find((option) => option.id === basePresentationId)?.id
+            ?? presentationOptions[0]?.id
+            ?? null
         : null
 
     const resolvedPresentation = resolvedPresentationId
@@ -998,7 +1229,9 @@ export function VentasPage() {
     )
   }, [availableProducts])
 
-  function addToCart(product: SalesDashboardResponse['products'][number]) {
+  async function addToCart(product: SalesDashboardResponse['products'][number]) {
+    if (!(await ensureSaleTurn(cartItems.length === 0))) return
+
     if (!product.suggestedLot || product.availableUnits <= 0) {
       toast.error('El producto no tiene stock disponible para venta inmediata.')
       return
@@ -1076,6 +1309,8 @@ export function VentasPage() {
           presentationOptions,
           quantity: 1,
           discountTotal: 0,
+          afectacionIgv: options.salesTax.afectacionPorDefecto,
+          porcentajeImpuesto: options.salesTax.porcentajePorDefecto,
           availableUnits: product.availableUnits,
           requiresPrescription: product.requiresPrescription,
           isControlled: product.isControlled,
@@ -1110,6 +1345,8 @@ export function VentasPage() {
         unitPrice: Number.isFinite(values.precioUnitario) ? values.precioUnitario : 0,
         quantity: Number.isInteger(values.cantidad) ? Math.max(1, values.cantidad) : 1,
         discountTotal: Number.isFinite(values.descuentoTotal) ? Math.max(0, values.descuentoTotal) : 0,
+        afectacionIgv: options.salesTax.afectacionPorDefecto,
+        porcentajeImpuesto: options.salesTax.porcentajePorDefecto,
       }
       added = true
       return [...current, next]
@@ -1156,6 +1393,15 @@ export function VentasPage() {
         }
       }),
     )
+  }
+
+  function updateCartTax(cartKey: string, update: { afectacionIgv?: 'GRAVADO' | 'EXONERADO' | 'INAFECTO'; porcentajeImpuesto?: number }) {
+    setCartItems((current) => current.map((item) => {
+      if (item.cartKey !== cartKey) return item
+      const nextRate = update.porcentajeImpuesto ?? item.porcentajeImpuesto
+      if (!Number.isFinite(nextRate) || nextRate < 0 || nextRate > 100) return item
+      return { ...item, ...update, porcentajeImpuesto: nextRate }
+    }))
   }
 
   function removeFromCart(cartKey: string) {
@@ -1208,60 +1454,17 @@ export function VentasPage() {
       return
     }
 
-    const currentPayments = checkoutForm.getValues('payments') ?? []
-    const hasPayments = currentPayments.length > 0
-
-    const customerId = checkoutForm.getValues('clienteId') ?? 'SHOWROOM'
-    const isShowroom = customerId === 'SHOWROOM'
-    const candidateCustomer = isShowroom
-      ? null
-      : options.customers.find((customer) => customer.id === customerId) ?? null
-    const allowsCredit = candidateCustomer?.permitirCredito ?? false
-    const availableCredit = candidateCustomer && allowsCredit
-      ? Math.max(0, Number((candidateCustomer.limiteCredito - candidateCustomer.saldoPendiente).toFixed(2)))
-      : 0
-    const fullPaymentRequired = isShowroom || !allowsCredit
-    const creditAuthorizedWithoutPayment = !fullPaymentRequired && cartMetrics.total <= availableCredit
-
-    if (!hasPayments && !creditAuthorizedWithoutPayment) {
-      const defaultPaymentMethodId = options.paymentMethods[0]?.id ?? ''
-
-      checkoutForm.reset({
-        clienteId: 'SHOWROOM',
-        tipoComprobante: 'TICKET',
-        observaciones: '',
-        payments: [
-          {
-            formaPagoId: defaultPaymentMethodId,
-            monto: Number(cartMetrics.total.toFixed(2)),
-            referenciaExterna: '',
-            observaciones: '',
-          },
-        ],
-      })
-      setShowSaleObservaciones(false)
-      setExpandedPaymentNotes({})
-    } else {
-      if (!hasPayments && creditAuthorizedWithoutPayment) {
-        const savedObs = checkoutForm.getValues('observaciones') ?? ''
-        checkoutForm.reset({
-          clienteId: customerId === 'SHOWROOM' ? (candidateCustomer?.id ?? 'SHOWROOM') : customerId,
-          tipoComprobante: checkoutForm.getValues('tipoComprobante') ?? 'TICKET',
-          observaciones: savedObs,
-          payments: [],
-        })
-      }
-      const savedObs = checkoutForm.getValues('observaciones') ?? ''
-      const savedPays = checkoutForm.getValues('payments') ?? []
-      setShowSaleObservaciones(Boolean(savedObs))
-      const next: Record<number, boolean> = {}
-      savedPays.forEach((p, i) => {
-        if (p?.observaciones) next[i] = true
-      })
-      setExpandedPaymentNotes(next)
-    }
+    const savedPayments = checkoutForm.getValues('payments')
+    setShowSaleObservaciones(Boolean(checkoutForm.getValues('observaciones')))
+    const savedPaymentNotes: Record<number, boolean> = {}
+    savedPayments.forEach((payment, index) => {
+      if (payment.observaciones) savedPaymentNotes[index] = true
+    })
+    setExpandedPaymentNotes(savedPaymentNotes)
 
     setIsCartPanelOpen(true)
+    setIsSaleDetailsExpanded(false)
+    setExpandedCartDiscounts({})
   }
 
   async function handleCreateSale(values: SaleCheckoutFormValues) {
@@ -1272,6 +1475,19 @@ export function VentasPage() {
 
     if (!cartItems.length) {
       toast.error('No hay productos en el carrito para emitir la venta.')
+      return
+    }
+
+    if (
+      (values.tipoComprobante === 'BOLETA' || values.tipoComprobante === 'FACTURA') &&
+      options.billingSetup?.ready !== true
+    ) {
+      const missingFields = options.billingSetup?.missingFields ?? []
+      toast.error(
+        missingFields.length
+          ? `Completa los datos de facturación en Configuración: ${missingFields.join(', ')}.`
+          : 'No se pudo validar la configuración de facturación. Actualiza Ventas e inténtalo de nuevo.',
+      )
       return
     }
 
@@ -1296,6 +1512,17 @@ export function VentasPage() {
             Number((selectedCustomer.limiteCredito - selectedCustomer.saldoPendiente).toFixed(2)),
           )
         : 0
+
+    const paymentError = getCheckoutPaymentError(
+      values.payments,
+      options.paymentMethods,
+      cartMetrics.total,
+      customerAllowsCredit && cartMetrics.total <= availableCreditAmount,
+    )
+    if (paymentError) {
+      toast.error(paymentError)
+      return
+    }
 
     if (outstandingAmount > 0 && (isShowroom || !customerAllowsCredit)) {
       toast.error(
@@ -1328,7 +1555,7 @@ export function VentasPage() {
       }
     }
 
-    const payload: CreateSalePayload = {
+    const payloadWithoutKey: Omit<CreateSalePayload, 'idempotencyKey'> = {
       clienteId: values.clienteId && values.clienteId !== 'SHOWROOM' ? values.clienteId : undefined,
       tipoComprobante: values.tipoComprobante,
       observaciones: values.observaciones,
@@ -1341,6 +1568,8 @@ export function VentasPage() {
             precioUnitario: item.unitPrice,
             cantidad: item.quantity,
             descuentoTotal: item.discountTotal > 0 ? item.discountTotal : undefined,
+            afectacionIgv: item.afectacionIgv,
+            porcentajeImpuesto: item.porcentajeImpuesto,
           } as const
         }
         return {
@@ -1349,17 +1578,17 @@ export function VentasPage() {
           presentacionId: item.presentationId ?? '',
           cantidad: item.quantity,
           descuentoTotal: item.discountTotal > 0 ? item.discountTotal : undefined,
+          afectacionIgv: item.afectacionIgv,
+          porcentajeImpuesto: item.porcentajeImpuesto,
         } as const
       }),
       payments: values.payments.flatMap((payment) => {
         const amount = Number.isFinite(payment.monto) ? payment.monto : 0
         if (amount <= 0) return []
         const reference = payment.referenciaExterna?.trim()
-        const formaPagoId = payment.formaPagoId ?? ''
-        if (!formaPagoId) return []
         return [
           {
-            formaPagoId,
+            formaPagoId: payment.formaPagoId,
             monto: amount,
             referenciaExterna: reference ? reference : undefined,
             observaciones: payment.observaciones,
@@ -1368,10 +1597,29 @@ export function VentasPage() {
       }),
     }
 
+    // Etapa 4: idempotencia de emisión. La clave es aleatoria (no derivada del
+    // carrito). Si el payload coincide con el del intento pendiente (mismo
+    // doble clic, timeout o reintento de red) se reutiliza la misma clave para
+    // que el servidor reproduzca la venta ya creada en vez de duplicarla. Si el
+    // usuario cambia la venta, la firma cambia y se emite una clave nueva.
+    const intentSignature = JSON.stringify(payloadWithoutKey)
+    const previousIntent = checkoutIntentRef.current
+    const idempotencyKey =
+      previousIntent && previousIntent.signature === intentSignature
+        ? previousIntent.key
+        : createSaleIdempotencyKey()
+    checkoutIntentRef.current = { key: idempotencyKey, signature: intentSignature }
+
+    const payload: CreateSalePayload = { ...payloadWithoutKey, idempotencyKey }
+
     setIsSubmitting(true)
 
     try {
       const response = await salesService.create(accessToken, payload)
+
+      // Intento confirmado: la clave queda consumida. La próxima emisión del
+      // usuario (aunque sea idéntica) recibirá una clave nueva.
+      checkoutIntentRef.current = null
 
       toast.success(
         `Venta ${response.item.code} registrada. Total ${formatCurrency(response.item.totalAmount)}.`,
@@ -1387,12 +1635,20 @@ export function VentasPage() {
       }
       setCartItems([])
       setIsCartPanelOpen(false)
+      setIsSaleDetailsExpanded(false)
+      setExpandedCartDiscounts({})
       checkoutForm.reset(defaultCheckoutFormValues)
       await loadDashboard()
     } catch (nextError) {
       if (nextError instanceof ApiError && nextError.status === 401) {
         await handleUnauthorized(nextError.status, nextError.message, 'sales.create')
         return
+      }
+
+      // El servidor exige un turno de caja activo para emitir ventas. Se muestra
+      // un aviso persistente con acceso directo a Caja, además del toast.
+      if (nextError instanceof ApiError && nextError.code === 'VENTA_SIN_TURNO_ACTIVO') {
+        setSaleTurnStatus('missing')
       }
 
       toast.error(getApiErrorMessage(nextError))
@@ -1407,11 +1663,116 @@ export function VentasPage() {
     setIsReceiptDialogOpen(true)
   }, [])
 
+  const openCancelDialog = useCallback((sale: SalesDashboardResponse['recentSales'][number]) => {
+    // Defensa adicional: el CAJERO no debe poder abrir el diálogo aunque se
+    // invocara por otra vía. La acción ya se oculta con `canShowSaleCancelAction`.
+    if (
+      !canCancelSales ||
+      !isSaleCancellableStatus(sale.status) ||
+      sale.exchangeCount > 0 ||
+      sale.creditNotes.length > 0
+    ) {
+      return
+    }
+    setCancelTarget(sale)
+    setCancelReason('')
+    setCancelObservaciones('')
+    setCancelError(null)
+  }, [canCancelSales])
+
+  const openExchangeDialog = useCallback(
+    (sale: SalesDashboardResponse['recentSales'][number]) => {
+      // Defensa adicional: la acción ya se oculta con `canShowSaleExchangeAction`.
+      if (!canExchangeSales || sale.status === 'ANULADA' || sale.pendingReturnCount > 0) {
+        return
+      }
+      setExchangeTarget(sale)
+    },
+    [canExchangeSales],
+  )
+
+  const handleCancelDialogOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      // No cerrar el diálogo mientras la anulación está en curso: evita perder
+      // el estado del envío en vuelo.
+      if (!nextOpen && isCancelling) {
+        return
+      }
+      if (!nextOpen) {
+        setCancelTarget(null)
+        setCancelReason('')
+        setCancelObservaciones('')
+        setCancelError(null)
+      }
+    },
+    [isCancelling],
+  )
+
+  async function handleConfirmCancel() {
+    if (!cancelTarget) {
+      return
+    }
+
+    // Punto único de decisión: autorización, anti doble envío y motivo válido.
+    const decision = resolveSaleCancelSubmit({
+      canCancel: canCancelSales,
+      isCancelling,
+      reason: cancelReason,
+    })
+    if (!decision.allowed) {
+      if (decision.reason !== 'EN_CURSO') {
+        setCancelError(decision.message)
+      }
+      return
+    }
+
+    setIsCancelling(true)
+    setCancelError(null)
+
+    try {
+      await salesService.cancel(
+        accessToken,
+        cancelTarget.id,
+        decision.motivo,
+        cancelObservaciones.trim() || undefined,
+      )
+
+      setIsCancelling(false)
+      setCancelTarget(null)
+      setCancelReason('')
+      setCancelObservaciones('')
+      toast.success('Venta anulada correctamente.')
+      // Refresco silencioso: conserva filtros, paginación y scroll.
+      await loadDashboard({ silent: true })
+    } catch (nextError) {
+      setIsCancelling(false)
+      if (nextError instanceof ApiError && nextError.status === 401) {
+        await handleUnauthorized(nextError.status, nextError.message, 'sales.cancel')
+        return
+      }
+      setCancelError(resolveSaleCancelErrorMessage(nextError))
+    }
+  }
+
   return (
     <div className="space-y-4 p-4">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-xl font-bold text-foreground">Ventas</h1>
       </div>
+
+      {saleTurnStatus === 'missing' ? (
+        <Alert variant="warning" aria-live="polite">
+          <AlertTitle>Necesitas un turno de caja activo para vender</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center gap-3">
+            <span>
+              Abre caja o inicia tu turno en Caja antes de agregar productos.
+            </span>
+            <Button type="button" size="sm" onClick={() => navigate(paths.caja)}>
+              Ir a Caja
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
       <Tabs defaultValue="mostrador" className="w-full">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1460,7 +1821,11 @@ export function VentasPage() {
               <Button
                 type="button"
                 variant="ghost"
-                onClick={() => setIsVentaRapidaDialogOpen(true)}
+                onClick={async () => {
+                  if (await ensureSaleTurn(cartItems.length === 0)) {
+                    setIsVentaRapidaDialogOpen(true)
+                  }
+                }}
                 className="justify-center gap-2 h-9 bg-green-600 hover:bg-green-700 text-white active:scale-95 shadow-md shadow-green-100 rounded-xl transition-all duration-200"
               >
                 <Zap className="h-4 w-4 fill-white/90" />
@@ -1525,7 +1890,7 @@ export function VentasPage() {
                         </Badge>
                         {product.requiresPrescription && <Badge variant="warning">R</Badge>}
                         {product.isControlled && <Badge variant="destructive">C</Badge>}
-                        {product.coldChain && <Badge variant="info">❄️</Badge>}
+                        {product.coldChain && <Badge variant="info">â„ï¸</Badge>}
                       </div>
 
                       {product.suggestedLot && (
@@ -1590,6 +1955,12 @@ export function VentasPage() {
         </TabsContent>
 
         <TabsContent value="operaciones" className="space-y-4 pt-4">
+          <PendingSaleExchangesCard
+            accessToken={accessToken}
+            canManage={canCancelSales}
+            onUnauthorized={handleUnauthorized}
+            onChanged={() => loadDashboard({ silent: true })}
+          />
           {/* Mobile Cards View */}
           <div className="md:hidden space-y-3">
             {isLoading ? (
@@ -1623,15 +1994,63 @@ export function VentasPage() {
                           <ClipboardList className="h-4 w-4 mr-2" />
                           Ver comprobante
                         </DropdownMenuItem>
-                        <DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => setDetailsSale(sale)}>
                           <History className="h-4 w-4 mr-2" />
                           Ver detalles
                         </DropdownMenuItem>
+                        {canShowSaleExchangeAction({
+                          roles: userRoles,
+                          companyTypeCode,
+                          status: sale.status,
+                          hasPendingReturn: sale.pendingReturnCount > 0,
+                        }) ? (
+                          <DropdownMenuItem onClick={() => openExchangeDialog(sale)}>
+                            <ArrowLeftRight className="h-4 w-4 mr-2" />
+                            Cambiar productos
+                          </DropdownMenuItem>
+                        ) : null}
+                        {canShowSaleCancelAction({
+                          roles: userRoles,
+                          companyTypeCode,
+                          status: sale.status,
+                          hasActiveProcess: sale.exchangeCount > 0 || sale.creditNotes.length > 0,
+                        }) ? (
+                          <DropdownMenuItem
+                            onClick={() => openCancelDialog(sale)}
+                            className="text-destructive focus:text-destructive"
+                          >
+                            <Ban className="h-4 w-4 mr-2" />
+                            Anular venta
+                          </DropdownMenuItem>
+                        ) : null}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </div>
                   <div className="mt-3 flex flex-wrap gap-2 items-center">
                     <Badge variant={getSaleStatusVariant(sale.status)}>{sale.status}</Badge>
+                    {sale.creditNotes.map((noteNumber) => (
+                      <Badge key={noteNumber} variant="outline" className="border-violet-300 bg-violet-50 text-violet-800">
+                        <FileMinus2 className="mr-1 h-3 w-3" />Nota de crédito · {noteNumber}
+                      </Badge>
+                    ))}
+                    {sale.pendingReturnCount > 0 ? (
+                      <Badge variant="warning">
+                        Devolución pendiente{sale.pendingReturnCount > 1 ? ` · ${sale.pendingReturnCount}` : ''}
+                      </Badge>
+                    ) : null}
+                    {sale.approvedReturnCount > 0 ? (
+                      <Badge variant="success">
+                        Devolución aprobada{sale.approvedReturnCount > 1 ? ` · ${sale.approvedReturnCount}` : ''}
+                      </Badge>
+                    ) : null}
+                    {sale.pendingRefundCount > 0 ? (
+                      <Badge variant="warning">Reembolso pendiente</Badge>
+                    ) : null}
+                    {sale.completedExchangeCount > 0 ? (
+                      <Badge variant="info">
+                        {sale.completedExchangeCount} {sale.completedExchangeCount === 1 ? 'cambio' : 'cambios'}
+                      </Badge>
+                    ) : null}
                     <p className="font-medium text-sm text-foreground">
                       {formatCurrency(sale.totalAmount)}
                     </p>
@@ -1688,6 +2107,11 @@ export function VentasPage() {
                               <p className="text-xs text-muted-foreground hidden sm:block">
                                 {sale.itemCount} items
                               </p>
+                              {sale.creditNotes.map((noteNumber) => (
+                                <Badge key={noteNumber} variant="outline" className="mt-1 border-violet-300 bg-violet-50 text-violet-800">
+                                  <FileMinus2 className="mr-1 h-3 w-3" />Nota de crédito · {noteNumber}
+                                </Badge>
+                              ))}
                             </div>
                           </TableCell>
                           <TableCell className="hidden lg:table-cell text-muted-foreground">
@@ -1721,7 +2145,27 @@ export function VentasPage() {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <Badge variant={getSaleStatusVariant(sale.status)}>{sale.status}</Badge>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant={getSaleStatusVariant(sale.status)}>{sale.status}</Badge>
+                              {sale.pendingReturnCount > 0 ? (
+                                <Badge variant="warning">
+                                  Devolución pendiente{sale.pendingReturnCount > 1 ? ` · ${sale.pendingReturnCount}` : ''}
+                                </Badge>
+                              ) : null}
+                              {sale.approvedReturnCount > 0 ? (
+                                <Badge variant="success">
+                                  Devolución aprobada{sale.approvedReturnCount > 1 ? ` · ${sale.approvedReturnCount}` : ''}
+                                </Badge>
+                              ) : null}
+                              {sale.pendingRefundCount > 0 ? (
+                                <Badge variant="warning">Reembolso pendiente</Badge>
+                              ) : null}
+                              {sale.completedExchangeCount > 0 ? (
+                                <Badge variant="info">
+                                  {sale.completedExchangeCount} {sale.completedExchangeCount === 1 ? 'cambio' : 'cambios'}
+                                </Badge>
+                              ) : null}
+                            </div>
                           </TableCell>
                           <TableCell className="text-right">
                             <DropdownMenu>
@@ -1735,10 +2179,35 @@ export function VentasPage() {
                                   <ClipboardList className="h-4 w-4 mr-2" />
                                   Ver comprobante
                                 </DropdownMenuItem>
-                                <DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => setDetailsSale(sale)}>
                                   <History className="h-4 w-4 mr-2" />
                                   Ver detalles
                                 </DropdownMenuItem>
+                                {canShowSaleExchangeAction({
+                                  roles: userRoles,
+                                  companyTypeCode,
+                                  status: sale.status,
+                                  hasPendingReturn: sale.pendingReturnCount > 0,
+                                }) ? (
+                                  <DropdownMenuItem onClick={() => openExchangeDialog(sale)}>
+                                    <ArrowLeftRight className="h-4 w-4 mr-2" />
+                                    Cambiar productos
+                                  </DropdownMenuItem>
+                                ) : null}
+                                {canShowSaleCancelAction({
+                                  roles: userRoles,
+                                  companyTypeCode,
+                                  status: sale.status,
+                                  hasActiveProcess: sale.exchangeCount > 0 || sale.creditNotes.length > 0,
+                                }) ? (
+                                  <DropdownMenuItem
+                                    onClick={() => openCancelDialog(sale)}
+                                    className="text-destructive focus:text-destructive"
+                                  >
+                                    <Ban className="h-4 w-4 mr-2" />
+                                    Anular venta
+                                  </DropdownMenuItem>
+                                ) : null}
                               </DropdownMenuContent>
                             </DropdownMenu>
                           </TableCell>
@@ -1864,16 +2333,14 @@ export function VentasPage() {
             className="flex h-full flex-col"
             onSubmit={checkoutForm.handleSubmit(handleCreateSale)}
           >
-            <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
+            <div className="flex items-center justify-between gap-4 border-b bg-popover px-4 py-3 sm:px-6">
               <div className="space-y-1">
                 <div className="flex items-center gap-1.5">
-                  <ShoppingCart className="h-5 w-5 text-foreground/80" />
+                  <ShoppingCart className="h-4 w-4 text-foreground/80" />
                   <p className="text-base font-semibold text-foreground">Carrito</p>
                 </div>
-                <p className="text-sm text-muted-foreground">
-                  {cartMetrics.vrCount > 0
-                    ? `Productos: ${cartMetrics.prCount} · VR: ${cartMetrics.vrCount} · Total: ${formatCurrency(cartMetrics.total)}`
-                    : `Productos: ${cartMetrics.itemCount} · Total: ${formatCurrency(cartMetrics.total)}`}
+                <p className="text-xs text-muted-foreground">
+                  {cartMetrics.itemCount} {cartMetrics.itemCount === 1 ? 'producto' : 'productos'}
                 </p>
               </div>
               <SidePanelClose asChild>
@@ -1884,16 +2351,11 @@ export function VentasPage() {
               </SidePanelClose>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-6 py-4">
-              <div className="grid gap-4">
-                <Card className="p-4">
+            <div className="flex-1 overflow-y-auto px-4 py-3 sm:px-6 sm:py-4">
+              <div className="grid gap-3">
+                <Card className="p-3 sm:p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="font-medium text-foreground">Ítems agregados</p>
-                      <p className="text-xs text-muted-foreground">
-                        Ajusta cantidades, presentación y elimina ítems si es necesario.
-                      </p>
-                    </div>
+                    <p className="font-medium text-foreground">Productos</p>
                     <Button
                       type="button"
                       variant="outline"
@@ -1901,7 +2363,7 @@ export function VentasPage() {
                       onClick={() => setCartItems([])}
                       disabled={cartItems.length === 0}
                     >
-                      Vaciar
+                      Vaciar carrito
                     </Button>
                   </div>
 
@@ -1920,7 +2382,7 @@ export function VentasPage() {
                       </p>
                     </div>
                   ) : (
-                    <div className="mt-4 space-y-3">
+                    <div className="mt-3 space-y-2">
                       {cartItems.map((item) => {
                         const lineGross = Number(
                           (item.quantity * getCartItemUnitPrice(item)).toFixed(2),
@@ -1934,7 +2396,7 @@ export function VentasPage() {
                           discountCap.admin === false && discountCap.cap <= 0
 
                         return (
-                          <div key={item.cartKey} className="rounded-lg border p-3">
+                          <div key={item.cartKey} className="rounded-lg border p-2.5 sm:p-3">
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -1959,28 +2421,6 @@ export function VentasPage() {
                                     ? item.presentationName ?? item.unitSymbol
                                     : item.simboloUnidad}
                                 </p>
-                                {isLocalCartProductoRegistrado(item) &&
-                                item.presentationOptions.length > 1 ? (
-                                  <div className="mt-2 w-full max-w-[220px]">
-                                    <Select
-                                      value={item.presentationId ?? ''}
-                                      onValueChange={(value) =>
-                                        updateCartPresentation(item.cartKey, value)
-                                      }
-                                    >
-                                      <SelectTrigger className="h-8">
-                                        <SelectValue placeholder="Presentación" />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        {item.presentationOptions.map((option) => (
-                                          <SelectItem key={option.id} value={option.id}>
-                                            {option.name}
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                ) : null}
                               </div>
 
                               <div className="text-right min-w-[120px]">
@@ -1992,29 +2432,177 @@ export function VentasPage() {
                                     Lote: {item.suggestedLotCode}
                                   </p>
                                 ) : null}
-                                <div className="mt-1 space-y-0.5 text-right text-[11px] text-muted-foreground">
-                                  <p className="tabular-nums">
-                                    Bruto: {formatCurrency(lineGross)}
+                                {item.discountTotal > 0 ? (
+                                  <p className="mt-1 text-[11px] font-medium text-destructive tabular-nums">
+                                    Descuento {discountAppliedPercent.toFixed(2)}% · -
+                                    {formatCurrency(item.discountTotal)}
                                   </p>
-                                  {discountAppliedPercent > 0 || item.discountTotal > 0 ? (
-                                    <p className="tabular-nums text-destructive font-medium">
-                                      Descuento {discountAppliedPercent.toFixed(2)}% (-
-                                      {formatCurrency(item.discountTotal)})
-                                    </p>
-                                  ) : null}
+                                ) : null}
+                              </div>
+                            </div>
+
+                            <div className="mt-2 flex flex-wrap items-end gap-x-4 gap-y-2">
+                              {isLocalCartProductoRegistrado(item) &&
+                              item.presentationOptions.length > 1 ? (
+                                <fieldset className="min-w-0 flex-[1_1_12rem]">
+                                  <legend className="mb-1 text-xs font-medium">Presentación</legend>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {item.presentationOptions.map((option) => {
+                                      const isSelected = option.id === item.presentationId
+                                      return (
+                                        <Button
+                                          key={option.id}
+                                          type="button"
+                                          size="sm"
+                                          variant={isSelected ? 'primary' : 'outline'}
+                                          className="min-h-9 h-auto max-w-full whitespace-normal px-2.5 py-1 text-xs"
+                                          aria-pressed={isSelected}
+                                          onClick={() => {
+                                            if (!isSelected) updateCartPresentation(item.cartKey, option.id)
+                                          }}
+                                        >
+                                          {option.name}
+                                        </Button>
+                                      )
+                                    })}
+                                  </div>
+                                </fieldset>
+                              ) : null}
+
+                              <div className="space-y-1">
+                                <Label htmlFor={`cart-quantity-${item.cartKey}`} className="text-xs">
+                                  Cantidad
+                                </Label>
+                                <div className="flex items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    className="h-8 w-8"
+                                    aria-label={`Reducir cantidad de ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
+                                    onClick={() => updateCartQuantity(item.cartKey, item.quantity - 1)}
+                                  >
+                                    <Minus className="h-4 w-4" />
+                                  </Button>
+                                  <Input
+                                    id={`cart-quantity-${item.cartKey}`}
+                                    type="number"
+                                    min={1}
+                                    max={Math.max(1, getCartItemMax(item))}
+                                    value={item.quantity}
+                                    onChange={(event) =>
+                                      updateCartQuantity(
+                                        item.cartKey,
+                                        Number(event.target.value || item.quantity),
+                                      )
+                                    }
+                                    className="h-8 w-14 text-center"
+                                    aria-label={`Cantidad de ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
+                                  />
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="icon"
+                                    className="h-8 w-8"
+                                    aria-label={`Aumentar cantidad de ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
+                                    onClick={() => updateCartQuantity(item.cartKey, item.quantity + 1)}
+                                    disabled={item.quantity >= getCartItemMax(item)}
+                                  >
+                                    <Plus className="h-4 w-4" />
+                                  </Button>
                                 </div>
                               </div>
                             </div>
 
-                            <div className="mt-3 grid gap-3 md:grid-cols-[1fr_auto] md:items-start">
-                              <div className="w-full space-y-1.5">
+                            <div className="mt-2 flex flex-wrap items-end gap-3 border-t pt-2">
+                              <fieldset className="space-y-1">
+                                <legend className="text-xs font-medium">IGV</legend>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {([
+                                    ['GRAVADO', 'Gravado'],
+                                    ['EXONERADO', 'Exonerado'],
+                                    ['INAFECTO', 'Inafecto'],
+                                  ] as const).map(([value, label]) => (
+                                    <Button
+                                      key={value}
+                                      type="button"
+                                      size="sm"
+                                      variant={item.afectacionIgv === value ? 'primary' : 'outline'}
+                                      className="h-8"
+                                      aria-pressed={item.afectacionIgv === value}
+                                      onClick={() => updateCartTax(item.cartKey, { afectacionIgv: value })}
+                                    >
+                                      {label}
+                                    </Button>
+                                  ))}
+                                </div>
+                              </fieldset>
+                              {item.afectacionIgv === 'GRAVADO' ? (
+                                <div className="w-28 space-y-1">
+                                  <Label htmlFor={`cart-igv-${item.cartKey}`} className="text-xs">Tasa (%)</Label>
+                                  <Input
+                                    id={`cart-igv-${item.cartKey}`}
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step="0.01"
+                                    inputMode="decimal"
+                                    value={item.porcentajeImpuesto}
+                                    onChange={(event) => updateCartTax(item.cartKey, { porcentajeImpuesto: Number(event.target.value) })}
+                                    className="h-8"
+                                  />
+                                </div>
+                              ) : null}
+                              <p className="pb-1 text-xs text-muted-foreground">
+                                {item.afectacionIgv === 'GRAVADO'
+                                  ? `IGV incluido: ${formatCurrency(getCartItemTaxAmount(item))}`
+                                  : item.afectacionIgv === 'EXONERADO' ? 'Operación exonerada de IGV' : 'Operación inafecta de IGV'}
+                              </p>
+                            </div>
+
+                            <div className="mt-2 flex items-center justify-between gap-2 border-t pt-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-9 gap-1.5 border-primary/40 px-2.5 text-xs text-primary hover:bg-primary/5"
+                                disabled={percentDisabled}
+                                aria-expanded={Boolean(expandedCartDiscounts[item.cartKey])}
+                                onClick={() =>
+                                  setExpandedCartDiscounts((current) => ({
+                                    ...current,
+                                    [item.cartKey]: !current[item.cartKey],
+                                  }))
+                                }
+                              >
+                                <Percent aria-hidden="true" />
+                                {expandedCartDiscounts[item.cartKey]
+                                  ? 'Ocultar descuento'
+                                  : item.discountTotal > 0
+                                    ? `Editar descuento (${discountAppliedPercent.toFixed(2)}%)`
+                                    : 'Aplicar descuento'}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8"
+                                aria-label={`Quitar ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
+                                onClick={() => removeFromCart(item.cartKey)}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            </div>
+
+                            {expandedCartDiscounts[item.cartKey] ? (
+                              <div className="mt-2 rounded-lg bg-muted/30 p-2.5">
                                 <Label
                                   htmlFor={`cart-discount-${item.cartKey}`}
                                   className="text-xs font-medium"
                                 >
                                   Descuento por línea
                                 </Label>
-                                <div className="flex items-center gap-2">
+                                <div className="mt-1.5 flex items-center gap-2">
                                   <div className="relative w-full max-w-[240px]">
                                     <Input
                                       id={`cart-discount-${item.cartKey}`}
@@ -2026,14 +2614,17 @@ export function VentasPage() {
                                       defaultValue={discountAppliedPercent}
                                       onKeyDown={(event) => {
                                         if (event.key !== 'Enter') return
-                                        const input = event.currentTarget
-                                        const value = Number(input.value)
-                                        applyCartItemDiscountPercent(item.cartKey, value)
+                                        applyCartItemDiscountPercent(
+                                          item.cartKey,
+                                          Number(event.currentTarget.value),
+                                        )
                                       }}
-                                      onBlur={(event) => {
-                                        const value = Number(event.currentTarget.value)
-                                        applyCartItemDiscountPercent(item.cartKey, value)
-                                      }}
+                                      onBlur={(event) =>
+                                        applyCartItemDiscountPercent(
+                                          item.cartKey,
+                                          Number(event.currentTarget.value),
+                                        )
+                                      }
                                       className="h-9 pr-10 text-sm"
                                     />
                                     <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground tabular-nums">
@@ -2048,78 +2639,20 @@ export function VentasPage() {
                                     disabled={percentDisabled}
                                     onClick={() => {
                                       applyCartItemDiscountPercent(item.cartKey, 0)
-                                      const el = document.getElementById(
+                                      const input = document.getElementById(
                                         `cart-discount-${item.cartKey}`,
                                       ) as HTMLInputElement | null
-                                      if (el) el.value = '0'
+                                      if (input) input.value = '0'
                                     }}
                                   >
                                     Quitar
                                   </Button>
                                 </div>
-                                <p
-                                  className={
-                                    'text-[11px] ' +
-                                    (percentDisabled
-                                      ? 'text-destructive'
-                                      : 'text-muted-foreground')
-                                  }
-                                >
+                                <p className="mt-1 text-[11px] text-muted-foreground">
                                   {discountCapLabel(discountCap)}
                                 </p>
                               </div>
-
-                              <div className="flex flex-wrap items-center justify-start gap-2 md:justify-end">
-                                <div className="flex items-center gap-2">
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="icon"
-                                    className="h-8 w-8"
-                                    onClick={() =>
-                                      updateCartQuantity(item.cartKey, item.quantity - 1)
-                                    }
-                                  >
-                                    <Minus className="h-4 w-4" />
-                                  </Button>
-                                  <Input
-                                    type="number"
-                                    min={1}
-                                    max={Math.max(1, getCartItemMax(item))}
-                                    value={item.quantity}
-                                    onChange={(event) =>
-                                      updateCartQuantity(
-                                        item.cartKey,
-                                        Number(event.target.value || item.quantity),
-                                      )
-                                    }
-                                    className="h-8 w-16 text-center"
-                                  />
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="icon"
-                                    className="h-8 w-8"
-                                    onClick={() =>
-                                      updateCartQuantity(item.cartKey, item.quantity + 1)
-                                    }
-                                    disabled={item.quantity >= getCartItemMax(item)}
-                                  >
-                                    <Plus className="h-4 w-4" />
-                                  </Button>
-                                </div>
-
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => removeFromCart(item.cartKey)}
-                                  className="h-8 px-2"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </Button>
-                              </div>
-                            </div>
+                            ) : null}
                           </div>
                         )
                       })}
@@ -2128,35 +2661,62 @@ export function VentasPage() {
                 </Card>
 
                 <Card className="p-3 sm:p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="font-medium text-foreground">Detalle de venta</p>
-                      <p className="text-xs text-muted-foreground">
-                        Cliente, comprobante y observaciones.
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-medium text-foreground">Datos de venta</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {selectedCustomer?.name ??
+                          (customerSearchClean ? 'Búsqueda de cliente' : 'Venta mostrador')}
+                        {' · '}
+                        {watchedReceiptType === 'FACTURA'
+                          ? 'Factura'
+                          : watchedReceiptType === 'BOLETA'
+                            ? 'Boleta'
+                            : 'Ticket'}
+                        {watchedSaleObservaciones.trim() ? ' · Con observaciones' : ''}
                       </p>
                     </div>
-                    {!showSaleObservaciones && !watchedSaleObservaciones ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setShowSaleObservaciones(true)}
-                        className="gap-1.5 h-8"
-                      >
-                        <MessageSquarePlus className="h-3.5 w-3.5" />
-                        <span className="text-xs">Agregar observación</span>
-                      </Button>
-                    ) : null}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 shrink-0 gap-1 px-2 text-xs"
+                      aria-expanded={isSaleDetailsExpanded}
+                      onClick={() => setIsSaleDetailsExpanded((current) => !current)}
+                    >
+                      {isSaleDetailsExpanded ? 'Ocultar' : 'Editar'}
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform ${
+                          isSaleDetailsExpanded ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </Button>
                   </div>
 
-                  <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  {isSaleDetailsExpanded ? (
+                    <div className="mt-3 space-y-3 border-t pt-3">
+                      {!showSaleObservaciones && !watchedSaleObservaciones ? (
+                        <div className="flex justify-end">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setShowSaleObservaciones(true)}
+                            className="h-8 gap-1.5 px-2"
+                          >
+                            <MessageSquarePlus className="h-3.5 w-3.5" />
+                            <span className="text-xs">Agregar observación</span>
+                          </Button>
+                        </div>
+                      ) : null}
+                      <div className="grid gap-3 md:grid-cols-2">
                     <div className="space-y-2 md:col-span-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label className="text-sm font-medium">Cliente</label>
-                        {customerAutoSelectHintShown ? (
+                        {customerShowroomHintShown ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                            <BadgeCheck className="h-3.5 w-3.5 text-primary" />
-                            Cliente: {selectedCustomer?.name}
+                            <UserRound className="h-3.5 w-3.5 text-muted-foreground" />
+                            Venta mostrador
                           </span>
                         ) : null}
                         <Button
@@ -2291,6 +2851,8 @@ export function VentasPage() {
                                       checkoutForm.setValue('clienteId', foundCustomer.id, {
                                         shouldDirty: false,
                                       })
+                                      setCustomerSearchInput('')
+                                      setCustomerManualDocType('')
                                       toast.success('Cliente seleccionado correctamente.', {
                                         description: foundCustomer.name,
                                       })
@@ -2376,12 +2938,7 @@ export function VentasPage() {
                                       size="sm"
                                       variant="outline"
                                       className="h-8 px-2.5 text-xs"
-                                      onClick={() => {
-                                        checkoutForm.setValue('clienteId', 'SHOWROOM', {
-                                          shouldDirty: false,
-                                        })
-                                        toast.info('Venta mostrador seleccionada.')
-                                      }}
+                                      onClick={selectShowroomSale}
                                     >
                                       Venta mostrador
                                     </Button>
@@ -2424,12 +2981,7 @@ export function VentasPage() {
                                       size="sm"
                                       variant="outline"
                                       className="h-8 px-2.5 text-xs"
-                                      onClick={() => {
-                                        checkoutForm.setValue('clienteId', 'SHOWROOM', {
-                                          shouldDirty: false,
-                                        })
-                                        toast.info('Venta mostrador seleccionada.')
-                                      }}
+                                      onClick={selectShowroomSale}
                                     >
                                       Venta mostrador
                                     </Button>
@@ -2482,25 +3034,46 @@ export function VentasPage() {
                       ) : null}
                     </div>
 
-                    <div className="space-y-1.5 md:col-span-1">
-                      <label className="text-sm font-medium">Tipo de comprobante</label>
+                    <fieldset className="min-w-0 md:col-span-2">
+                      <legend className="mb-2 text-sm font-medium">Tipo de comprobante</legend>
                       <Controller
                         control={checkoutForm.control}
                         name="tipoComprobante"
                         render={({ field }) => (
-                          <Select value={field.value} onValueChange={field.onChange}>
-                            <SelectTrigger className="h-9">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="TICKET">Ticket</SelectItem>
-                              <SelectItem value="BOLETA">Boleta</SelectItem>
-                              <SelectItem value="FACTURA">Factura</SelectItem>
-                            </SelectContent>
-                          </Select>
+                          <div className="flex flex-wrap gap-2">
+                            {checkoutReceiptTypes.map(({ code, label, Icon }) => (
+                              <Button
+                                key={code}
+                                type="button"
+                                variant={field.value === code ? 'primary' : 'outline'}
+                                className="h-10 gap-1.5 px-2.5"
+                                aria-pressed={field.value === code}
+                                disabled={isSubmitting}
+                                onBlur={field.onBlur}
+                                onClick={() => field.onChange(code)}
+                              >
+                                <Icon aria-hidden="true" />
+                                {label}
+                              </Button>
+                            ))}
+                          </div>
                         )}
                       />
-                    </div>
+                    </fieldset>
+
+                    {electronicReceiptSelected && electronicReceiptBlocked ? (
+                      <div
+                        role="alert"
+                        className="flex gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 md:col-span-2"
+                      >
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                        <p>
+                          {options.billingSetup
+                            ? `Antes de emitir una boleta o factura, completa en Configuración los datos fiscales: ${options.billingSetup.missingFields.join(', ')}. Puedes cambiar a Ticket mientras tanto.`
+                            : 'No se pudo validar la configuración fiscal. Actualiza Ventas para comprobarla. Ticket sigue disponible.'}
+                        </p>
+                      </div>
+                    ) : null}
 
                     {showSaleObservaciones || watchedSaleObservaciones ? (
                       <div className="space-y-1.5 md:col-span-2">
@@ -2529,65 +3102,105 @@ export function VentasPage() {
                         <FieldError message={checkoutForm.formState.errors.observaciones?.message} />
                       </div>
                     ) : null}
-                  </div>
+                      </div>
+                    </div>
+                  ) : null}
                 </Card>
 
                 <Card className="p-3 sm:p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div>
-                      <p className="font-medium text-foreground">Pagos</p>
-                      <p className="text-xs text-muted-foreground">
-                        Registra uno o varios medios de pago para cerrar la venta.
-                      </p>
+                    <p className="font-medium text-foreground">Pagos</p>
+                    <div className="flex flex-wrap gap-2">
+                      {allowsCreditWithoutPayment && paymentFields.length > 0 ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isSubmitting}
+                          onClick={() => {
+                            replacePayments([])
+                            setExpandedPaymentNotes({})
+                          }}
+                        >
+                          Crédito sin abono
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isSubmitting || paymentFields.length >= 3}
+                        onClick={() => appendPayment(emptyCheckoutPayment, { shouldFocus: false })}
+                      >
+                        Agregar pago
+                      </Button>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={paymentFields.length >= 3}
-                      onClick={() =>
-                        appendPayment({
-                          formaPagoId: options.paymentMethods[0]?.id ?? '',
-                          monto: 0,
-                          referenciaExterna: '',
-                          observaciones: '',
-                        })
-                      }
-                    >
-                      Agregar pago
-                    </Button>
                   </div>
 
-                  <div className="mt-3 space-y-3">
+                  {allowsCreditWithoutPayment && paymentFields.length === 0 ? (
+                    <p className="mt-3 text-sm text-muted-foreground">
+                      Crédito sin abono. El total quedará como saldo pendiente del cliente.
+                    </p>
+                  ) : null}
+
+                  <div className={paymentFields.length ? 'mt-3 space-y-3' : undefined}>
                     {paymentFields.map((field, index) => {
                       const hasNoteField = expandedPaymentNotes[index] || Boolean(watchedPayments[index]?.observaciones)
+                      const hasPaymentMethod = Boolean(selectedPaymentMethods[index])
+                      const amountInputId = `sale-payment-amount-${field.id}`
+                      const referenceInputId = `sale-payment-reference-${field.id}`
                       return (
                         <div
                           key={field.id}
-                          className="grid gap-3 rounded-2xl border p-3 sm:p-4 md:grid-cols-2 lg:grid-cols-[1.25fr_0.9fr_1fr_auto]"
+                          className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto]"
                         >
-                          <div className="space-y-1.5">
-                            <label className="text-sm font-medium">
+                          <fieldset className="col-span-full min-w-0">
+                            <legend className="mb-2 text-sm font-medium">
                               Medio de pago
-                              <span className="ml-1 text-rose-600">*</span>
-                            </label>
-                            <FormPaymentMethodTwoLevelSelect
+                            </legend>
+                            <Controller
                               control={checkoutForm.control}
                               name={`payments.${index}.formaPagoId`}
-                              methods={options.paymentMethods}
-                              hideInternalLabel
-                              placeholderCategory="Seleccionar"
-                              placeholderSubmethod="Selecciona tipo"
-                              id={`sale-payment-${index}`}
-                              required
+                              render={({ field: methodField, fieldState }) => (
+                                <>
+                                  <div className="flex flex-wrap gap-2">
+                                    {checkoutPaymentMethods.map(({ code, Icon, selectedClass }) => {
+                                      const method = options.paymentMethods.find((option) => option.code === code)
+                                      const isSelected = Boolean(method && methodField.value === method.id)
+                                      return (
+                                        <Button
+                                          key={code}
+                                          type="button"
+                                          variant="outline"
+                                          className={`h-10 gap-1.5 px-2.5 ${isSelected ? selectedClass : ''}`}
+                                          aria-pressed={isSelected}
+                                          disabled={!method || isSubmitting}
+                                          onBlur={methodField.onBlur}
+                                          onClick={() => {
+                                            if (method) methodField.onChange(method.id)
+                                          }}
+                                        >
+                                          <Icon aria-hidden="true" />
+                                          {labelForMethodCode(code)}
+                                        </Button>
+                                      )
+                                    })}
+                                  </div>
+                                  <FieldError message={fieldState.error?.message} />
+                                </>
+                              )}
                             />
-                          </div>
+                          </fieldset>
 
                           <div className="space-y-1.5">
-                            <label className="text-sm font-medium">Monto</label>
+                            <Label htmlFor={amountInputId}>Monto</Label>
                             <Input
+                              id={amountInputId}
                               type="number"
+                              inputMode="decimal"
+                              min="0"
                               step="0.01"
+                              disabled={!hasPaymentMethod || isSubmitting}
                               className="h-9"
                               {...checkoutForm.register(`payments.${index}.monto`, {
                                 valueAsNumber: true,
@@ -2598,14 +3211,15 @@ export function VentasPage() {
                             />
                           </div>
 
-                          <div className="space-y-1.5">
-                            <label className="text-sm font-medium">
+                          <div className="col-span-full space-y-1.5 sm:col-span-1">
+                            <Label htmlFor={referenceInputId}>
                               Referencia
                               <span className="ml-1 text-xs font-normal text-muted-foreground">
                                 (opcional)
                               </span>
-                            </label>
+                            </Label>
                             <Input
+                              id={referenceInputId}
                               {...checkoutForm.register(`payments.${index}.referenciaExterna`)}
                               placeholder="Código de operación, voucher, N° externo..."
                               className="h-9"
@@ -2618,20 +3232,21 @@ export function VentasPage() {
                             />
                           </div>
 
-                          <div className="flex items-end justify-end pb-0.5">
+                          <div className="col-start-2 row-start-2 flex items-end justify-end sm:col-start-3">
                             <Button
                               type="button"
                               variant="ghost"
                               size="icon"
                               onClick={() => removePayment(index)}
-                              disabled={paymentFields.length === 1 && requiresFullPayment}
+                              disabled={paymentFields.length === 1 || isSubmitting}
+                              aria-label={`Quitar pago ${index + 1}`}
                               className="h-9 w-9"
                             >
                               <Trash2 className="h-4 w-4" />
                             </Button>
                           </div>
 
-                          <div className="space-y-1.5 md:col-span-2 lg:col-span-4">
+                          <div className="col-span-full space-y-1.5">
                             {!hasNoteField ? (
                               <Button
                                 type="button"
@@ -2693,55 +3308,25 @@ export function VentasPage() {
                   </div>
                 </Card>
 
-                <Card className="p-3 sm:p-4">
-                  <div className="flex items-center justify-between">
-                    <p className="font-medium text-foreground">Totales</p>
-                    <div className="flex items-center gap-1 text-[11px] uppercase tracking-wide text-muted-foreground">
-                      <span>Usa pagos combinados</span>
-                    </div>
-                  </div>
-                  <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:gap-x-6">
-                    <div className="flex items-baseline justify-between gap-3 py-0.5">
-                      <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                        Total venta
+                <Card className="p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
+                    <p className="text-muted-foreground">
+                      Pagado <span className="font-medium text-foreground">{formatCurrency(watchedPaymentTotal)}</span>
+                    </p>
+                    {estimatedChange > 0 ? (
+                      <p className="text-emerald-700 dark:text-emerald-400">
+                        Vuelto {formatCurrency(estimatedChange)}
                       </p>
-                      <p className="text-[15px] font-semibold text-foreground tabular-nums">
-                        {formatCurrency(cartMetrics.total)}
+                    ) : estimatedOutstanding > 0 ? (
+                      <p className={customerAllowsCredit ? 'text-muted-foreground' : 'text-destructive'}>
+                        Saldo {formatCurrency(estimatedOutstanding)}
                       </p>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3 py-0.5">
-                      <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                        Pagos registrados
-                      </p>
-                      <p className="text-[15px] font-semibold text-foreground tabular-nums">
-                        {formatCurrency(watchedPaymentTotal)}
-                      </p>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3 py-0.5">
-                      <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                        Vuelto estimado
-                      </p>
-                      <p className="text-[15px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                        {formatCurrency(estimatedChange)}
-                      </p>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-3 py-0.5">
-                      <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                        Saldo estimado
-                      </p>
-                      <p
-                        className={`text-[15px] font-semibold tabular-nums ${
-                          estimatedOutstanding > 0
-                            ? 'text-destructive'
-                            : 'text-foreground'
-                        }`}
-                      >
-                        {formatCurrency(estimatedOutstanding)}
-                      </p>
-                    </div>
+                    ) : (
+                      <Badge variant="success">Pago completo</Badge>
+                    )}
                   </div>
                   {paymentBlockingMessage ? (
-                    <div className="mt-3 rounded-xl border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                    <div className="mt-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                       {paymentBlockingMessage}
                     </div>
                   ) : null}
@@ -2750,18 +3335,29 @@ export function VentasPage() {
             </div>
 
             <div className="border-t bg-popover px-4 py-3 sm:px-6 sm:py-4">
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={isSubmitting}
-                  onClick={() => setIsCartPanelOpen(false)}
-                >
-                  Seguir vendiendo
-                </Button>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-xs text-muted-foreground">
+                    Total a cobrar · {cartMetrics.itemCount}{' '}
+                    {cartMetrics.itemCount === 1 ? 'producto' : 'productos'}
+                  </p>
+                  {cartMetrics.taxTotal > 0 ? (
+                    <p className="text-xs text-muted-foreground">IGV incluido en los precios: {formatCurrency(cartMetrics.taxTotal)}</p>
+                  ) : null}
+                  <p className="text-xl font-bold text-foreground tabular-nums">
+                    {formatCurrency(cartMetrics.total)}
+                  </p>
+                </div>
                 <Button
                   type="submit"
-                  disabled={isSubmitting || !cartItems.length || Boolean(paymentBlockingMessage)}
+                  variant="success"
+                  className="sm:min-w-[220px]"
+                  disabled={
+                    isSubmitting ||
+                    !cartItems.length ||
+                    Boolean(paymentBlockingMessage) ||
+                    electronicReceiptBlocked
+                  }
                 >
                   {isSubmitting ? (
                     <>
@@ -3018,6 +3614,107 @@ export function VentasPage() {
         accessToken={accessToken}
         sale={receiptSale}
         initialReceipt={receiptPayload}
+        onUnauthorized={handleUnauthorized}
+      />
+
+      <SaleDetailsDialog
+        open={Boolean(detailsSale)}
+        onOpenChange={(nextOpen) => { if (!nextOpen) setDetailsSale(null) }}
+        accessToken={accessToken}
+        sale={detailsSale}
+      />
+
+      <Dialog open={Boolean(cancelTarget)} onOpenChange={handleCancelDialogOpenChange}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Anular venta</DialogTitle>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Vas a anular la venta{' '}
+              <span className="font-medium text-foreground">{cancelTarget?.code}</span>.
+              Se revierten los pagos asociados; los productos recibidos quedan en cuarentena para revision.
+              La accion queda registrada en auditoria y no se puede deshacer.
+            </p>
+
+            <div className="space-y-2">
+              <Label htmlFor="cancel-reason">Motivo de la anulación</Label>
+              <Textarea
+                id="cancel-reason"
+                value={cancelReason}
+                onChange={(event) => {
+                  setCancelReason(event.target.value)
+                  if (cancelError) setCancelError(null)
+                }}
+                maxLength={SALE_CANCEL_REASON_MAX_LENGTH}
+                rows={3}
+                placeholder="Describe el motivo de la anulación (obligatorio)."
+                disabled={isCancelling}
+                aria-invalid={Boolean(cancelError)}
+              />
+              <p className="text-xs text-muted-foreground">
+                {cancelReason.trim().length}/{SALE_CANCEL_REASON_MAX_LENGTH} caracteres
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="cancel-notes">Observaciones (opcional)</Label>
+              <Input
+                id="cancel-notes"
+                value={cancelObservaciones}
+                onChange={(event) => setCancelObservaciones(event.target.value)}
+                maxLength={255}
+                placeholder="Detalle adicional para el historial."
+                disabled={isCancelling}
+              />
+            </div>
+
+            {cancelError ? (
+              <Alert variant="destructive" aria-live="assertive">
+                <AlertDescription>{cancelError}</AlertDescription>
+              </Alert>
+            ) : null}
+          </div>
+
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => handleCancelDialogOpenChange(false)}
+              disabled={isCancelling}
+            >
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => void handleConfirmCancel()}
+              disabled={isCancelling}
+            >
+              {isCancelling ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  Anulando…
+                </>
+              ) : (
+                'Confirmar anulación'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <SaleExchangeDialog
+        open={Boolean(exchangeTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setExchangeTarget(null)
+        }}
+        accessToken={accessToken}
+        sale={exchangeTarget ? { id: exchangeTarget.id, code: exchangeTarget.code } : null}
+        products={dashboard?.products ?? []}
+        paymentMethods={dashboard?.options.paymentMethods ?? []}
+        onCompleted={() => loadDashboard({ silent: true })}
         onUnauthorized={handleUnauthorized}
       />
     </div>

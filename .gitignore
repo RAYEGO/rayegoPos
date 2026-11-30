@@ -42,3 +42,6 @@ develop
 .vercel/
 .railway/
 .trae/
+# Credenciales temporales de pruebas E2E
+scripts/.e2e-credentials.local.json
+scripts/.e2e-login-verify.mjs

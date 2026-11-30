@@ -80,6 +80,7 @@ type ImportRow = {
 }
 
 export type ProductPresentationsManagerProps = {
+  showImport?: boolean
   accessToken: string
   canManage?: boolean
 }
@@ -616,7 +617,7 @@ function PresentationImportDialog({
   ) : null
 }
 
-export function ProductPresentationsManager({ accessToken, canManage }: ProductPresentationsManagerProps) {
+export function ProductPresentationsManager({ accessToken, canManage, showImport = true, }: ProductPresentationsManagerProps) {
   const [records, setRecords] = useState<PresentationRecord[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -854,7 +855,7 @@ export function ProductPresentationsManager({ accessToken, canManage }: ProductP
                   <Plus className="h-4 w-4" />
                   Nueva presentación
                 </Button>
-                <Button
+                {showImport ? (<Button
                   type="button"
                   variant="outline"
                   onClick={() => setIsImportOpen(true)}
@@ -863,7 +864,7 @@ export function ProductPresentationsManager({ accessToken, canManage }: ProductP
                 >
                   <Upload className="h-4 w-4" />
                   Importar Excel / CSV
-                </Button>
+                </Button>) : null}
               </div>
 
               <DropdownMenu>
@@ -921,7 +922,7 @@ export function ProductPresentationsManager({ accessToken, canManage }: ProductP
                       key={record.id}
                       type="button"
                       className={`flex w-full items-start justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
-                        isSelected ? 'border-primary/40 bg-primary/5' : 'border-transparent hover:bg-muted/40'
+                        isSelected ? 'border-primary/40 bg-primary/5' : 'border-border hover:bg-muted/40'
                       }`}
                       onClick={() => setSelectedId(record.id)}
                     >

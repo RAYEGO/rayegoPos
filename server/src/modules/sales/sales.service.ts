@@ -1,8 +1,10 @@
 import {
-  CodigoFormaPago,
+  EstadoCambioVenta,
   EstadoLote,
   EstadoVenta,
   EstadoAperturaCaja,
+  EstadoTurnoCaja,
+  AfectacionIgv,
   TipoMovimientoCaja,
   OperacionCaja,
   OrigenMovimientoInventario,
@@ -13,9 +15,20 @@ import {
 } from '@prisma/client'
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
-import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
+import { requireBranchAuthContext, requireCanCancelSales, requirePermission } from '../../lib/auth.js'
+import {
+  buildSaleCancellationAudit,
+  resolveSaleAttribution,
+  resolveSaleCancelScope,
+  resolveSaleTurnRequirement,
+  validateSaleCancelReason,
+} from '../../lib/cashFlowRules.js'
+import {
+  buildSaleFingerprint,
+  resolveSaleIdempotencyDecision,
+  SALE_IDEMPOTENCY_CONFLICT_CODE,
+} from '../../lib/saleIdempotency.js'
 import type { AuthRole } from '../../modules/auth/auth.types.js'
-import { formatDateInTimeZone, isSameDateInTimeZone } from '../../lib/timeZoneDate.js'
 import {
   buildPackagingSnapshot,
   convertAmountToBaseUnit,
@@ -23,6 +36,12 @@ import {
   resolvePackagingOperationContext,
 } from '../../lib/productPackaging.js'
 import { buildEnsureDefaultPaymentMethodsUpsert, classifyPaymentMethod } from '../../shared/payment-catalog.js'
+import {
+  recordDigitalSummaryAdjustmentForReverseMovement,
+  resolveTurnoCajaIdForMovement,
+} from '../cashier/turnos.service.js'
+import { getXmlPeruSignedXml, refreshXmlPeruSaleStatus, retryXmlPeruSale, sendXmlPeruSale } from './xmlperu-emission.service.js'
+import { issueXmlPeruCreditNote, refreshXmlPeruCreditNote } from './xmlperu-credit-note.service.js'
 
 const ROLE_DISCOUNT_CAP: Readonly<Partial<Record<AuthRole, number>>> = {
   CAJERO: 10,
@@ -137,6 +156,14 @@ const saleInclude = {
       },
     },
   },
+  cambiosVenta: {
+    where: { deletedAt: null },
+    select: { id: true, estado: true, totalEntregado: true },
+  },
+  notasCredito: {
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, serie: true, numero: true },
+  },
 } satisfies Prisma.VentaInclude
 
 type SaleWithRelations = Prisma.VentaGetPayload<{
@@ -158,6 +185,8 @@ type CreateSaleItemProductoRegistrado = {
   cantidad: number
   presentacionId: string
   descuentoTotal?: number
+  afectacionIgv?: AfectacionIgv
+  porcentajeImpuesto?: number
 }
 
 type CreateSaleItemVentaRapida = {
@@ -167,6 +196,8 @@ type CreateSaleItemVentaRapida = {
   precioUnitario: number
   cantidad: number
   descuentoTotal?: number
+  afectacionIgv?: AfectacionIgv
+  porcentajeImpuesto?: number
 }
 
 type CreateSaleItem = CreateSaleItemProductoRegistrado | CreateSaleItemVentaRapida
@@ -176,6 +207,11 @@ type CreateSalePayload = {
   clienteId?: string
   tipoComprobante?: TipoComprobante
   observaciones?: string
+  /**
+   * Etapa 4: clave de idempotencia por intento de emisiÃ³n, generada en el
+   * cliente y reutilizada en cada reintento. Obligatoria (validada en la ruta).
+   */
+  idempotencyKey: string
   items: CreateSaleItem[]
   payments: Array<{
     formaPagoId: string
@@ -197,10 +233,42 @@ type LotCandidate = {
   estado: EstadoLote
 }
 
-function createHttpError(statusCode: number, message: string) {
-  const error = new Error(message) as Error & { statusCode: number }
+function createHttpError(statusCode: number, message: string, code?: string) {
+  const error = new Error(message) as Error & { statusCode: number; code?: string }
   error.statusCode = statusCode
+  if (code) error.code = code
   return error
+}
+
+type ElectronicBillingCompany = {
+  razonSocial: string
+  numeroDocumento: string
+  direccion: string | null
+}
+
+type ElectronicBillingBranch = {
+  ubigeo: string | null
+  departamento: string | null
+  provincia: string | null
+  distrito: string | null
+  direccion: string | null
+}
+
+function getElectronicBillingMissingFields(
+  company: ElectronicBillingCompany | null,
+  branch: ElectronicBillingBranch | null,
+): string[] {
+  const missing: string[] = []
+  if (!company?.razonSocial.trim()) missing.push('razón social de la empresa')
+  if (!/^\d{11}$/.test(company?.numeroDocumento ?? '')) missing.push('RUC de 11 dígitos')
+  if (!/^\d{6}$/.test(branch?.ubigeo ?? '')) missing.push('ubigeo de la sucursal')
+  if (!branch?.departamento?.trim()) missing.push('departamento de la sucursal')
+  if (!branch?.provincia?.trim()) missing.push('provincia de la sucursal')
+  if (!branch?.distrito?.trim()) missing.push('distrito de la sucursal')
+  if (!(branch?.direccion?.trim() || company?.direccion?.trim())) {
+    missing.push('dirección fiscal de la empresa o sucursal')
+  }
+  return missing
 }
 
 function decimalToNumber(value: Prisma.Decimal | number | null | undefined) {
@@ -257,6 +325,113 @@ function getCustomerDisplayName(
 
 function buildSaleCode(index: number) {
   return `VNT-${String(index).padStart(6, '0')}`
+}
+
+type SaleEmissionResult = {
+  item: {
+    id: string
+    code: string
+    customerName: string
+    cashierName: string
+    totalAmount: number
+    paidAmount: number
+    changeAmount: number
+    outstandingAmount: number
+    status: EstadoVenta
+    electronicStatus: string | null
+  }
+}
+
+/**
+ * Construye la respuesta de emisiÃ³n a partir de la venta persistida. Se usa
+ * tanto en la creaciÃ³n real como en la reproducciÃ³n por idempotencia, de modo
+ * que un reenvÃ­o devuelva exactamente la misma forma que la emisiÃ³n original.
+ */
+function buildSaleEmissionResult(sale: SaleWithRelations): SaleEmissionResult {
+  const totalAmount = decimalToNumber(sale.total)
+  const outstandingAmount = decimalToNumber(sale.saldoPendiente)
+  const changeAmount = decimalToNumber(sale.vuelto)
+
+  return {
+    item: {
+      id: sale.id,
+      code:
+        formatDocumentNumber({ serie: sale.serie, numero: sale.numero }) ??
+        `VNT-${sale.id.slice(0, 6).toUpperCase()}`,
+      customerName: getCustomerDisplayName(sale.cliente),
+      cashierName: formatFullName(sale.usuarioResponsable),
+      totalAmount,
+      // Los pagos no se guardan como suma aparte; se derivan de los importes
+      // persistidos: paid = total - saldoPendiente + vuelto.
+      paidAmount: Number((totalAmount - outstandingAmount + changeAmount).toFixed(2)),
+      changeAmount,
+      outstandingAmount,
+      status: sale.estado,
+      electronicStatus: sale.xmlPeruEstado,
+    },
+  }
+}
+
+/**
+ * Detecta la violaciÃ³n de unicidad de `idempotency_key` (Prisma P2002). Si el
+ * motor no informa el campo, se asume posible y se confirma con una relectura.
+ */
+function isIdempotencyKeyUniqueViolation(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') {
+    return false
+  }
+
+  const target = error.meta?.target
+
+  if (Array.isArray(target)) {
+    return target.some((field) => String(field).toLowerCase().includes('idempotency'))
+  }
+
+  if (typeof target === 'string') {
+    return target.toLowerCase().includes('idempotency')
+  }
+
+  return true
+}
+
+/** Traduce un conflicto de idempotencia a un error HTTP 409 claro. */
+function throwIdempotencyConflict(): never {
+  throw createHttpError(
+    409,
+    'Ya existe una venta con la misma clave de idempotencia pero con datos diferentes. Inicia una nueva venta.',
+    SALE_IDEMPOTENCY_CONFLICT_CODE,
+  )
+}
+
+/**
+ * Resuelve una solicitud para una clave de idempotencia ya persistida: devuelve
+ * la venta existente (mismo intento del MISMO usuario) o lanza 409 (clave
+ * reutilizada por otro usuario, en otra sucursal o con datos distintos). El 409
+ * es genÃ©rico: no revela la existencia ni los datos de una venta ajena. No
+ * repite ningÃºn efecto secundario.
+ */
+function resolveIdempotentSaleReplay(
+  sale: SaleWithRelations,
+  incomingFingerprint: string,
+  userId: string,
+  branchId: string,
+): SaleEmissionResult {
+  const decision = resolveSaleIdempotencyDecision({
+    existing: {
+      fingerprint: sale.idempotencyFingerprint,
+      sucursalId: sale.sucursalId,
+      usuarioResponsableId: sale.usuarioResponsableId,
+    },
+    incomingFingerprint,
+    userId,
+    branchId,
+  })
+
+  if (decision.action === 'CONFLICT') {
+    throwIdempotencyConflict()
+  }
+
+  return buildSaleEmissionResult(sale)
 }
 
 function resolveDefaultDocumentSerie(tipoComprobante: TipoComprobante) {
@@ -394,11 +569,31 @@ function mapRecentSale(sale: SaleWithRelations, codeMap: Map<string, string>) {
     cashierName: formatFullName(sale.usuarioResponsable),
     branchId: sale.sucursalId,
     branchName: sale.sucursal.nombre,
+    turnoCajaId: sale.turnoCajaId,
+    aperturaCajaId: sale.aperturaCajaId,
     createdAt: formatDateTime(sale.fechaEmision),
     totalAmount: decimalToNumber(sale.total),
     outstandingAmount: decimalToNumber(sale.saldoPendiente),
     paymentMethods: sale.pagos.map((payment) => payment.formaPago.codigo),
     itemCount: sale.detalles.length,
+    creditNotes: sale.notasCredito.map((note) => `${note.serie}-${note.numero}`),
+    exchangeCount: sale.cambiosVenta.length,
+    pendingReturnCount: sale.cambiosVenta.filter(
+      (exchange) => exchange.estado === EstadoCambioVenta.PENDIENTE_REEMBOLSO &&
+        decimalToNumber(exchange.totalEntregado) === 0,
+    ).length,
+    approvedReturnCount: sale.cambiosVenta.filter(
+      (exchange) => exchange.estado === EstadoCambioVenta.LIQUIDADO &&
+        decimalToNumber(exchange.totalEntregado) === 0,
+    ).length,
+    pendingRefundCount: sale.cambiosVenta.filter(
+      (exchange) => exchange.estado === EstadoCambioVenta.PENDIENTE_REEMBOLSO &&
+        decimalToNumber(exchange.totalEntregado) > 0,
+    ).length,
+    completedExchangeCount: sale.cambiosVenta.filter(
+      (exchange) => decimalToNumber(exchange.totalEntregado) > 0 &&
+        exchange.estado !== EstadoCambioVenta.PENDIENTE_REEMBOLSO,
+    ).length,
     status: sale.estado,
   }
 }
@@ -437,6 +632,21 @@ export async function getSalesDashboard(
   await ensureDefaultPaymentMethods(prisma)
   await requirePermission(request, 'ventas.read')
   const { branchId, companyId } = await requireBranchAuthContext(request)
+  const salesTaxConfig = await prisma.empresa.findFirst({
+    where: { id: companyId, deletedAt: null },
+    select: {
+      razonSocial: true,
+      numeroDocumento: true,
+      direccion: true,
+      afectacionIgvVentasPorDefecto: true,
+      igvPorDefecto: true,
+    },
+  })
+  const billingBranch = await prisma.sucursal.findFirst({
+    where: { id: branchId, empresaId: companyId, deletedAt: null, activo: true },
+    select: { ubigeo: true, departamento: true, provincia: true, distrito: true, direccion: true },
+  })
+  const billingMissingFields = getElectronicBillingMissingFields(salesTaxConfig, billingBranch)
 
   if (filters.branchId && filters.branchId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
@@ -772,7 +982,7 @@ export async function getSalesDashboard(
         medicationTypeId: product.tipoComercial?.id ?? null,
         activePrincipleName: product.principioActivo?.nombre ?? null,
         activePrincipleId: product.principioActivo?.id ?? null,
-        presentationName: product.presentacion?.nombre ?? 'Presentación general',
+        presentationName: product.presentacion?.nombre ?? 'PresentaciÃ³n general',
         unitSymbol: product.unidadMedida.simbolo,
         salePrice: decimalToNumber(product.precioVenta),
         packaging,
@@ -832,6 +1042,14 @@ export async function getSalesDashboard(
     recentSales: mappedSales,
     dispensations,
     options: {
+      salesTax: {
+        afectacionPorDefecto: salesTaxConfig?.afectacionIgvVentasPorDefecto ?? AfectacionIgv.GRAVADO,
+        porcentajePorDefecto: decimalToNumber(salesTaxConfig?.igvPorDefecto ?? 18),
+      },
+      billingSetup: {
+        ready: billingMissingFields.length === 0,
+        missingFields: billingMissingFields,
+      },
       branches: branches.map((branch) => ({
         id: branch.id,
         name: branch.nombre,
@@ -883,6 +1101,75 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
   if (payload.sucursalId && payload.sucursalId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para crear ventas en otra sucursal.')
   }
+
+  // Etapa 4: idempotencia de emisiÃ³n. La clave la genera el cliente por intento
+  // (no se deriva del carrito) y se reutiliza en cada reintento del mismo
+  // intento. La huella del payload normalizado permite detectar reutilizaciÃ³n de
+  // la clave con datos distintos. Si ya existe una venta con esta clave, se
+  // devuelve la ya creada sin repetir efectos secundarios; si el payload no
+  // coincide, se responde 409 sin alterar la venta existente.
+  const incomingFingerprint = buildSaleFingerprint({
+    sucursalId: targetBranchId,
+    clienteId: payload.clienteId ?? null,
+    tipoComprobante: payload.tipoComprobante ?? null,
+    // `observaciones` de la venta y `referenciaExterna`/`observaciones` de cada
+    // pago se persisten, por lo que forman parte de la huella: reutilizar la
+    // clave con esos valores distintos debe producir conflicto, no reproducir la
+    // venta anterior. Solo se persiste el digest, nunca el texto en claro.
+    observaciones: payload.observaciones ?? null,
+    items: payload.items,
+    payments: payload.payments.map((payment) => ({
+      formaPagoId: payment.formaPagoId,
+      monto: Number(payment.monto),
+      referenciaExterna: payment.referenciaExterna ?? null,
+      observaciones: payment.observaciones ?? null,
+    })),
+  })
+
+  const existingIdempotentSale = await prisma.venta.findUnique({
+    where: { idempotencyKey: payload.idempotencyKey },
+    include: saleInclude,
+  })
+
+  if (existingIdempotentSale) {
+    return resolveIdempotentSaleReplay(
+      existingIdempotentSale,
+      incomingFingerprint,
+      userId,
+      targetBranchId,
+    )
+  }
+
+  const requestedDocumentType = payload.tipoComprobante ?? TipoComprobante.TICKET
+  if (
+    requestedDocumentType === TipoComprobante.BOLETA ||
+    requestedDocumentType === TipoComprobante.FACTURA
+  ) {
+    const [billingCompany, billingBranch] = await Promise.all([
+      prisma.empresa.findFirst({
+        where: { id: authCtx.companyId, deletedAt: null, activo: true },
+        select: { razonSocial: true, numeroDocumento: true, direccion: true },
+      }),
+      prisma.sucursal.findFirst({
+        where: {
+          id: targetBranchId,
+          empresaId: authCtx.companyId,
+          deletedAt: null,
+          activo: true,
+        },
+        select: { ubigeo: true, departamento: true, provincia: true, distrito: true, direccion: true },
+      }),
+    ])
+    const missingFields = getElectronicBillingMissingFields(billingCompany, billingBranch)
+    if (missingFields.length > 0) {
+      throw createHttpError(
+        409,
+        `No se puede registrar la venta con comprobante electrónico. Completa en Configuración: ${missingFields.join(', ')}. Puedes usar Ticket mientras tanto.`,
+        'EMISOR_FISCAL_INCOMPLETO',
+      )
+    }
+  }
+
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 
@@ -914,50 +1201,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
   }, new Map<string, number>())
 
   if ([...duplicatedQuickSaleDescriptions.values()].some((count) => count > 1)) {
-    throw createHttpError(400, 'No repitas el mismo artículo rápido dentro de la misma venta.')
-  }
-
-  const pendingOpening = await prisma.aperturaCaja.findFirst({
-    where: {
-      deletedAt: null,
-      estado: EstadoAperturaCaja.ABIERTA,
-      caja: {
-        deletedAt: null,
-        sucursalId: targetBranchId,
-      },
-    },
-    select: {
-      id: true,
-      fechaApertura: true,
-      cierrePendiente: true,
-    },
-  })
-
-  if (pendingOpening) {
-    const now = new Date()
-    const closePending =
-      pendingOpening.cierrePendiente || !isSameDateInTimeZone(pendingOpening.fechaApertura, now)
-
-    if (closePending) {
-      if (!pendingOpening.cierrePendiente) {
-        await prisma.aperturaCaja.update({
-          where: { id: pendingOpening.id },
-          data: {
-            cierrePendiente: true,
-            updatedById: userId,
-          },
-        })
-      }
-
-      const openingDateLabel = formatDateInTimeZone(pendingOpening.fechaApertura)
-      throw createHttpError(
-        409,
-        [
-          `Caja pendiente de cierre desde el ${openingDateLabel}.`,
-          'Cierra la caja del día anterior para continuar registrando ventas.',
-        ].join('\n\n'),
-      )
-    }
+    throw createHttpError(400, 'No repitas el mismo artÃ­culo rÃ¡pido dentro de la misma venta.')
   }
 
   const result = await prisma.$transaction(async (tx) => {
@@ -971,7 +1215,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       ),
     )
 
-    const [branch, responsibleUser, customer, products, paymentMethods, openCashDrawer] = await Promise.all([
+    const [branch, responsibleUser, customer, products, paymentMethods, activeTurn, companyTaxConfig] = await Promise.all([
       tx.sucursal.findFirst({
         where: {
           id: targetBranchId,
@@ -1052,70 +1296,71 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
           activo: true,
         },
       }),
-      tx.aperturaCaja.findFirst({
+      tx.turnoCaja.findFirst({
         where: {
-          caja: {
-            sucursalId: targetBranchId,
-          },
-          estado: EstadoAperturaCaja.ABIERTA,
+          usuarioId: userId,
           deletedAt: null,
+          estado: EstadoTurnoCaja.ACTIVO,
+          aperturaCaja: {
+            deletedAt: null,
+            estado: EstadoAperturaCaja.ABIERTA,
+            caja: {
+              deletedAt: null,
+              estado: 'ACTIVA',
+              sucursalId: targetBranchId,
+              sucursal: {
+                empresaId: authCtx.companyId,
+              },
+            },
+          },
         },
+        orderBy: [{ fechaInicio: 'desc' }],
+        select: { id: true, aperturaCajaId: true },
+      }),
+      tx.empresa.findFirst({
+        where: { id: authCtx.companyId, deletedAt: null },
+        select: { afectacionIgvVentasPorDefecto: true, igvPorDefecto: true },
       }),
     ])
 
     if (!branch) {
-      throw createHttpError(404, 'La sucursal seleccionada no está disponible.')
+      throw createHttpError(404, 'La sucursal seleccionada no estÃ¡ disponible.')
     }
 
     if (!responsibleUser) {
-      throw createHttpError(404, 'El usuario responsable no está disponible.')
+      throw createHttpError(404, 'El usuario responsable no estÃ¡ disponible.')
     }
 
     if (payload.clienteId && !customer) {
-      throw createHttpError(404, 'El cliente seleccionado no está disponible.')
+      throw createHttpError(404, 'El cliente seleccionado no estÃ¡ disponible.')
     }
 
     if (products.length !== registeredProductItems.length) {
       throw createHttpError(
         404,
-        'Uno o más productos seleccionados ya no están disponibles para la venta.',
+        'Uno o mÃ¡s productos seleccionados ya no estÃ¡n disponibles para la venta.',
       )
     }
 
     if (paymentMethods.length !== payload.payments.length) {
-    throw createHttpError(404, 'Una o más formas de pago seleccionadas no están disponibles.')
+    throw createHttpError(404, 'Una o mÃ¡s formas de pago seleccionadas no estÃ¡n disponibles.')
   }
 
-  const anyPaymentIsCash = payload.payments.some((payment) => {
-    const method = paymentMethods.find((m) => m.id === payment.formaPagoId)
-    return method?.codigo === CodigoFormaPago.EFECTIVO
-  })
-
-  let effectiveOpening = openCashDrawer
-  if (!effectiveOpening) {
-    if (anyPaymentIsCash) {
-      throw createHttpError(400, 'No hay una caja abierta para esta sucursal. Por favor, abre la caja antes de realizar ventas que cobren en efectivo.')
-    }
-    effectiveOpening =
-      (await tx.aperturaCaja.findFirst({
-        where: {
-          caja: {
-            sucursalId: targetBranchId,
-          },
-          estado: EstadoAperturaCaja.ABIERTA,
-          deletedAt: null,
-          cierrePendiente: false,
-        },
-        orderBy: { fechaApertura: 'desc' },
-      })) ?? null
+  // Un usuario sin turno de caja ACTIVO no puede emitir ventas. El control vive
+  // en el servidor (no basta ocultar botones en el frontend) y aplica a todos
+  // los roles: la polÃ­tica actual no define ninguna autorizaciÃ³n para vender sin
+  // turno. La venta se imputa al turno y a la apertura fÃ­sica de ese turno.
+  const turnRequirement = resolveSaleTurnRequirement({ hasActiveTurn: Boolean(activeTurn) })
+  if (!turnRequirement.allowed) {
+    throw createHttpError(409, turnRequirement.message, turnRequirement.code)
   }
 
-  if (!effectiveOpening && anyPaymentIsCash) {
-    throw createHttpError(400, 'No hay una caja abierta para esta sucursal. Por favor, abre la caja antes de realizar ventas.')
-  }
-  if (!effectiveOpening) {
-    throw createHttpError(400, 'No hay una caja abierta para esta sucursal. Abre una caja antes de registrar ventas.')
-  }
+  // AtribuciÃ³n directa de la venta al turno y a la apertura ACTIVOS. Se deriva
+  // del turno resuelto en el servidor (IDs de cliente ignorados); aplica tambiÃ©n
+  // a las ventas a crÃ©dito sin pagos, que antes quedaban sin vÃ­nculo.
+  const saleAttribution = resolveSaleAttribution({ turn: activeTurn! })
+
+  const effectiveOpening = { id: activeTurn!.aperturaCajaId }
 
     const tipoComprobante = payload.tipoComprobante ?? TipoComprobante.TICKET
 
@@ -1191,7 +1436,6 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       serieUpdate.longitudNumero,
       '0',
     )
-    const correlativo = `${serieUpdate.serie}-${numeroDocumento}`
 
     const productMap = new Map(products.map((product) => [product.id, product]))
     const paymentMethodMap = new Map(paymentMethods.map((method) => [method.id, method]))
@@ -1200,6 +1444,9 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       tipoLinea: TipoLineaVenta
       quantity: number
       discountTotal: number
+      afectacionIgv: AfectacionIgv
+      porcentajeImpuesto: number
+      impuestoTotal: number
       unitPrice: number
       subtotal: number
       total: number
@@ -1218,9 +1465,28 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
     const lineItems: ProcessedLineBase[] = payload.items.map((item) => {
       const requestedQuantity = Number(item.cantidad)
       const discountTotal = Number(item.descuentoTotal ?? 0)
+      const afectacionIgv = item.afectacionIgv ?? companyTaxConfig?.afectacionIgvVentasPorDefecto ?? AfectacionIgv.GRAVADO
+      const porcentajeImpuesto = afectacionIgv === AfectacionIgv.GRAVADO
+        ? Number(item.porcentajeImpuesto ?? companyTaxConfig?.igvPorDefecto ?? 18)
+        : 0
+      if (!Number.isFinite(porcentajeImpuesto) || porcentajeImpuesto < 0 || porcentajeImpuesto > 100) {
+        throw createHttpError(400, 'El porcentaje de IGV debe estar entre 0 y 100.')
+      }
+      const taxFields = (taxInclusiveTotal: number) => {
+        const impuestoTotal = afectacionIgv === AfectacionIgv.GRAVADO && porcentajeImpuesto > 0
+          ? Number((taxInclusiveTotal * porcentajeImpuesto / (100 + porcentajeImpuesto)).toFixed(2))
+          : 0
+        return {
+          afectacionIgv,
+          porcentajeImpuesto,
+          impuestoTotal,
+          subtotal: Number((taxInclusiveTotal - impuestoTotal).toFixed(2)),
+          total: taxInclusiveTotal,
+        }
+      }
 
       if (!Number.isFinite(requestedQuantity) || requestedQuantity <= 0) {
-        throw createHttpError(400, 'La cantidad de cada línea debe ser mayor a 0.')
+        throw createHttpError(400, 'La cantidad de cada lÃ­nea debe ser mayor a 0.')
       }
 
       if (!Number.isInteger(requestedQuantity)) {
@@ -1255,7 +1521,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
             : decimalToNumber(packagingContext.selectedPresentation.precioVenta)
 
         if (presentationPrice === null) {
-          throw createHttpError(400, 'La presentación seleccionada no tiene un precio de venta configurado.')
+          throw createHttpError(400, 'La presentaciÃ³n seleccionada no tiene un precio de venta configurado.')
         }
 
         const unitPrice = convertAmountToBaseUnit({
@@ -1270,7 +1536,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
         if (!Number.isFinite(discountTotal) || discountTotal < 0 || discountTotal > grossAmount) {
           throw createHttpError(
             400,
-            'El descuento de una línea no puede ser negativo ni superar el total bruto.',
+            'El descuento de una lÃ­nea no puede ser negativo ni superar el total bruto.',
           )
         }
 
@@ -1280,7 +1546,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
             const safeCapLabel = Number.isFinite(discountRule.cap) ? discountRule.cap.toFixed(2) : String(discountRule.cap)
             throw createHttpError(
               400,
-              `El descuento aplicado (${appliedPercent.toFixed(2)}%) excede el límite máximo permitido para tu rol (${safeCapLabel}%).`,
+              `El descuento aplicado (${appliedPercent.toFixed(2)}%) excede el lÃ­mite mÃ¡ximo permitido para tu rol (${safeCapLabel}%).`,
             )
           }
         }
@@ -1294,8 +1560,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
           quantity,
           discountTotal,
           unitPrice,
-          subtotal: grossAmount - discountTotal,
-          total: grossAmount - discountTotal,
+          ...taxFields(Number((grossAmount - discountTotal).toFixed(2))),
           presentacion: {
             id: item.presentacionId,
             name: packagingContext.selectedPresentation.presentacion.nombre,
@@ -1308,17 +1573,17 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       const vrItem = item as CreateSaleItemVentaRapida
       const precioUnitarioVR = Number(vrItem.precioUnitario)
       if (!Number.isFinite(precioUnitarioVR) || precioUnitarioVR <= 0) {
-        throw createHttpError(400, 'El precio unitario del artículo rápido debe ser mayor a 0.')
+        throw createHttpError(400, 'El precio unitario del artÃ­culo rÃ¡pido debe ser mayor a 0.')
       }
 
       const descripcionVR = vrItem.descripcion.trim()
       if (!descripcionVR || descripcionVR.length > 255) {
-        throw createHttpError(400, 'La descripción del artículo rápido es inválida.')
+        throw createHttpError(400, 'La descripciÃ³n del artÃ­culo rÃ¡pido es invÃ¡lida.')
       }
 
       const simboloUnidadVR = vrItem.simboloUnidad.trim()
       if (!simboloUnidadVR || simboloUnidadVR.length > 20) {
-        throw createHttpError(400, 'El símbolo de unidad del artículo rápido es inválido.')
+        throw createHttpError(400, 'El sÃ­mbolo de unidad del artÃ­culo rÃ¡pido es invÃ¡lido.')
       }
 
       const grossAmount = requestedQuantity * precioUnitarioVR
@@ -1326,7 +1591,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       if (!Number.isFinite(discountTotal) || discountTotal < 0 || discountTotal > grossAmount) {
         throw createHttpError(
           400,
-          'El descuento de una línea no puede ser negativo ni superar el total bruto.',
+          'El descuento de una lÃ­nea no puede ser negativo ni superar el total bruto.',
         )
       }
 
@@ -1336,7 +1601,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
           const safeCapLabel = Number.isFinite(discountRule.cap) ? discountRule.cap.toFixed(2) : String(discountRule.cap)
           throw createHttpError(
             400,
-            `El descuento aplicado (${appliedPercent.toFixed(2)}%) excede el límite máximo permitido para tu rol (${safeCapLabel}%).`,
+            `El descuento aplicado (${appliedPercent.toFixed(2)}%) excede el lÃ­mite mÃ¡ximo permitido para tu rol (${safeCapLabel}%).`,
           )
         }
       }
@@ -1350,8 +1615,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
         quantity: requestedQuantity,
         discountTotal,
         unitPrice: precioUnitarioVR,
-        subtotal: grossAmount - discountTotal,
-        total: grossAmount - discountTotal,
+        ...taxFields(Number((grossAmount - discountTotal).toFixed(2))),
         presentacion: null,
       }
     })
@@ -1363,6 +1627,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
     const subtotalAmount = Number(
       lineItems.reduce((sum, item) => sum + item.subtotal, 0).toFixed(2),
     )
+    const taxAmount = Number(lineItems.reduce((sum, item) => sum + item.impuestoTotal, 0).toFixed(2))
 
     const paymentsAll = payload.payments.flatMap((payment) => {
       const amount = Number(payment.monto)
@@ -1371,7 +1636,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       }
       const paymentMethod = paymentMethodMap.get(payment.formaPagoId)
       if (!paymentMethod) {
-        throw createHttpError(404, 'Una o más formas de pago seleccionadas no están disponibles.')
+        throw createHttpError(404, 'Una o mÃ¡s formas de pago seleccionadas no estÃ¡n disponibles.')
       }
       if (amount > 0) {
         return [{
@@ -1392,7 +1657,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       if (payments.length !== 1 || !payments[0].paymentMethod.permiteVuelto) {
         throw createHttpError(
           400,
-          'Solo un pago único con efectivo puede generar vuelto en esta versión.',
+          'Solo un pago Ãºnico con efectivo puede generar vuelto en esta versiÃ³n.',
         )
       }
     }
@@ -1406,7 +1671,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
 
       throw createHttpError(
         400,
-        'El cliente seleccionado no tiene crédito habilitado. La venta debe quedar completamente pagada.',
+        'El cliente seleccionado no tiene crÃ©dito habilitado. La venta debe quedar completamente pagada.',
       )
     }
 
@@ -1420,7 +1685,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       if (balanceAmount > availableCreditAmount) {
         throw createHttpError(
           400,
-          'El saldo pendiente supera el límite de crédito disponible del cliente.',
+          'El saldo pendiente supera el lÃ­mite de crÃ©dito disponible del cliente.',
         )
       }
     }
@@ -1462,7 +1727,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
     const saleReason = await ensureMovementReason(tx, userId, {
       code: 'VENTA_LOTE',
       name: 'Venta por lote',
-      description: 'Salida de inventario registrada desde el módulo de ventas.',
+      description: 'Salida de inventario registrada desde el mÃ³dulo de ventas.',
       type: TipoMovimientoInventario.SALIDA,
     })
 
@@ -1473,13 +1738,23 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
         usuarioResponsableId: userId,
         serieDocumentoId: serieUpdate.id,
         tipoComprobante,
+        ...(tipoComprobante === TipoComprobante.BOLETA || tipoComprobante === TipoComprobante.FACTURA
+          ? { xmlPeruEstado: 'PENDIENTE_FIRMA' }
+          : {}),
         serie: serieUpdate.serie,
         numero: numeroDocumento,
         fechaEmision: new Date(),
+        turnoCajaId: saleAttribution.turnoCajaId,
+        aperturaCajaId: saleAttribution.aperturaCajaId,
+        // Etapa 4: se persiste la clave del intento junto a la huella del
+        // payload. El Ã­ndice Ãºnico sobre `idempotency_key` garantiza que dos
+        // solicitudes concurrentes con la misma clave solo creen una venta.
+        idempotencyKey: payload.idempotencyKey,
+        idempotencyFingerprint: incomingFingerprint,
         estado: balanceAmount <= 0 ? EstadoVenta.COBRADA : EstadoVenta.EMITIDA,
         subtotal: toDecimal(subtotalAmount, 2),
         descuentoTotal: toDecimal(discountAmount, 2),
-        impuestoTotal: toDecimal(0, 2),
+        impuestoTotal: toDecimal(taxAmount, 2),
         total: toDecimal(totalAmount, 2),
         vuelto: toDecimal(changeAmount, 2),
         saldoPendiente: toDecimal(balanceAmount, 2),
@@ -1501,7 +1776,9 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
             factorPresentacion: item.presentacion ? Math.trunc(item.presentacion.factor) : undefined,
             precioUnitario: toDecimal(item.unitPrice, 6),
             descuentoTotal: toDecimal(item.discountTotal, 2),
-            impuestoTotal: toDecimal(0, 2),
+            afectacionIgv: item.afectacionIgv,
+            porcentajeImpuesto: toDecimal(item.porcentajeImpuesto, 4),
+            impuestoTotal: toDecimal(item.impuestoTotal, 2),
             subtotal: toDecimal(item.subtotal, 2),
             total: toDecimal(item.total, 2),
             costoReferencia: item.producto?.costoReferencia ?? null,
@@ -1660,6 +1937,10 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       }
     }
 
+    // La venta se imputa siempre al turno activo del cajero (obligatorio), de
+    // modo que el efectivo esperado del turno contabilice la venta una sola vez.
+    const turnoCajaIdVenta = activeTurn!.id
+
     // Create cash movements for each payment
     for (const [index, payment] of payments.entries()) {
       const ventaPago = sale.pagos[index] // get the created VentaPago
@@ -1673,6 +1954,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
           formaPagoId: payment.formaPagoId,
           ventaPagoId: ventaPago.id,
           observaciones: toOptionalString(payment.observaciones),
+          turnoCajaId: turnoCajaIdVenta,
           createdById: userId,
           updatedById: userId,
         },
@@ -1690,28 +1972,40 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
           referencia: `Vuelto venta ${sale.id.slice(0, 8).toUpperCase()}`,
           formaPagoId: payments[0].formaPagoId,
           observaciones: 'Vuelto a cliente',
+          turnoCajaId: turnoCajaIdVenta,
           createdById: userId,
           updatedById: userId,
         },
       })
     }
 
-    return {
-      item: {
-        id: sale.id,
-        code: correlativo,
-        customerName: getCustomerDisplayName(sale.cliente),
-        cashierName: formatFullName(sale.usuarioResponsable),
-        totalAmount,
-        paidAmount,
-        changeAmount,
-        outstandingAmount: balanceAmount,
-        status: balanceAmount <= 0 ? EstadoVenta.COBRADA : EstadoVenta.EMITIDA,
-      },
-    }
+    // La respuesta se construye a partir de la venta persistida para que tanto
+    // la emisiÃ³n real como la reproducciÃ³n por idempotencia compartan forma.
+    return buildSaleEmissionResult(sale)
   }, {
     maxWait: 10_000,
     timeout: 20_000,
+  }).catch(async (error: unknown) => {
+    // Concurrencia: dos solicitudes con la misma clave pueden superar el
+    // pre-chequeo a la vez. El Ã­ndice Ãºnico sobre `idempotency_key` garantiza
+    // que solo una confirme la venta; la otra choca con P2002 y su transacciÃ³n
+    // se revierte por completo (sin inventario, pagos, movimientos ni
+    // correlativo duplicados). Se relee la venta ganadora y se reproduce.
+    if (isIdempotencyKeyUniqueViolation(error)) {
+      const concurrentSale = await prisma.venta.findUnique({
+        where: { idempotencyKey: payload.idempotencyKey },
+        include: saleInclude,
+      })
+      if (concurrentSale) {
+        return resolveIdempotentSaleReplay(
+          concurrentSale,
+          incomingFingerprint,
+          userId,
+          targetBranchId,
+        )
+      }
+    }
+    throw error
   })
 
   return result
@@ -1742,6 +2036,14 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
       total: true,
       vuelto: true,
       saldoPendiente: true,
+      xmlPeruEstado: true,
+      xmlPeruExternalId: true,
+      xmlPeruEnvironment: true,
+      xmlPeruFilename: true,
+      xmlPeruHash: true,
+      xmlPeruMensaje: true,
+      xmlPeruEmitidoAt: true,
+      notasCredito: { orderBy: { createdAt: 'asc' }, select: { id: true, serie: true, numero: true, codigoMotivo: true, descripcionMotivo: true, estado: true, externalId: true, environment: true, filename: true, mensaje: true, emitidoAt: true, cambioVenta: { select: { id: true, codigo: true, estado: true, totalDevuelto: true } } } },
       observaciones: true,
       sucursal: {
         select: {
@@ -1847,6 +2149,14 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
     document: {
       tipoComprobante: sale.tipoComprobante,
       correlativo: documentNumber,
+      electronicStatus: sale.xmlPeruEstado,
+      electronicExternalId: sale.xmlPeruExternalId,
+      electronicEnvironment: sale.xmlPeruEnvironment,
+      electronicFilename: sale.xmlPeruFilename,
+      electronicHash: sale.xmlPeruHash,
+      electronicMessage: sale.xmlPeruMensaje,
+      electronicIssuedAt: sale.xmlPeruEmitidoAt?.toISOString() ?? null,
+      creditNotes: sale.notasCredito.map((note) => ({ id: note.id, correlativo: `${note.serie}-${note.numero}`, codigoMotivo: note.codigoMotivo, descripcionMotivo: note.descripcionMotivo, estado: note.estado, externalId: note.externalId, environment: note.environment, filename: note.filename, mensaje: note.mensaje, issuedAt: note.emitidoAt?.toISOString() ?? null, operationalReturn: note.cambioVenta ? { id: note.cambioVenta.id, codigo: note.cambioVenta.codigo, estado: note.cambioVenta.estado, refundAmount: decimalToNumber(note.cambioVenta.totalDevuelto) } : null })),
     },
     issuedAt: formatDateTime(sale.fechaEmision),
     company: {
@@ -1885,7 +2195,7 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
       const productoSku = detail.producto?.sku ?? null
       const productoUnitSymbol = detail.producto?.unidadMedida?.simbolo ?? null
       const presentationName = detail.presentacion?.nombre ?? null
-      const itemName = productoName ?? detail.descripcion ?? 'Artículo'
+      const itemName = productoName ?? detail.descripcion ?? 'ArtÃ­culo'
       const itemUnitSymbol =
         presentationName ?? productoUnitSymbol ?? detail.simboloUnidad ?? 'u'
       const unitPrice = baseUnitPrice * factor
@@ -1922,9 +2232,62 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
   }
 }
 
-export async function cancelSale(saleId: string, request: FastifyRequest, observaciones?: string) {
+export async function retrySaleElectronicEmission(saleId: string, request: FastifyRequest) {
   await requirePermission(request, 'ventas.manage')
-  const userId = await getAuthenticatedUserId(request)
+  const { companyId } = await requireBranchAuthContext(request)
+  return retryXmlPeruSale(saleId, companyId)
+}
+
+export async function getSaleSignedXml(saleId: string, request: FastifyRequest) {
+  await requirePermission(request, 'ventas.read')
+  const { companyId } = await requireBranchAuthContext(request)
+  return getXmlPeruSignedXml(saleId, companyId)
+}
+
+export async function refreshSaleElectronicStatus(saleId: string, request: FastifyRequest) {
+  await requirePermission(request, 'ventas.read')
+  const { companyId } = await requireBranchAuthContext(request)
+  return refreshXmlPeruSaleStatus(saleId, companyId)
+}
+
+export async function sendSaleElectronicDocument(saleId: string, request: FastifyRequest) {
+  await requirePermission(request, 'ventas.manage')
+  const { companyId } = await requireBranchAuthContext(request)
+  return sendXmlPeruSale(saleId, companyId)
+}
+
+export async function issueSaleCreditNote(saleId: string, request: FastifyRequest, payload: { codigoMotivo: '01' | '06'; descripcion?: string }) {
+  await requirePermission(request, 'ventas.manage')
+  const { companyId, branchId, userId } = await requireBranchAuthContext(request)
+  return issueXmlPeruCreditNote(saleId, companyId, branchId, userId, payload.codigoMotivo, payload.descripcion)
+}
+
+export async function refreshSaleCreditNote(noteId: string, request: FastifyRequest) {
+  await requirePermission(request, 'ventas.read')
+  const { companyId } = await requireBranchAuthContext(request)
+  return refreshXmlPeruCreditNote(noteId, companyId)
+}
+
+export async function cancelSale(
+  saleId: string,
+  request: FastifyRequest,
+  payload: { motivo: string; observaciones?: string },
+) {
+  await requirePermission(request, 'ventas.manage')
+  const authCtx = await requireBranchAuthContext(request)
+  // Anular una venta es una acciÃ³n de supervisiÃ³n: solo ADMIN/SUPERVISOR
+  // autorizado del vertical. El CAJERO conserva `ventas.manage` para emitir,
+  // pero no puede anular. Se comprueba antes de cualquier lectura/efecto.
+  await requireCanCancelSales(request)
+
+  // El motivo de anulaciÃ³n es obligatorio: se valida (no vacÃ­o + longitud) antes
+  // de tocar la venta.
+  const reasonDecision = validateSaleCancelReason(payload.motivo)
+  if (!reasonDecision.ok) {
+    throw createHttpError(400, reasonDecision.message, reasonDecision.code)
+  }
+
+  const { userId, branchId, companyId } = authCtx
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 
@@ -1946,7 +2309,13 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
         pagos: { 
           where: { deletedAt: null },
           include: {
-            movimientosCaja: true, // get the linked MovimientoCaja
+            movimientosCaja: {
+              // Se incluye la forma de pago para poder registrar el ajuste del
+              // resumen digital del turno cuando la venta anulada fue digital.
+              include: {
+                formaPago: { select: { codigo: true } },
+              },
+            },
           },
         },
       },
@@ -1956,8 +2325,61 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
       throw createHttpError(404, 'La venta no fue encontrada.')
     }
 
+    // La venta debe caer dentro del alcance autorizado (misma empresa/sucursal
+    // activa de la sesiÃ³n). Si no, se trata como no encontrada para no revelar
+    // la existencia de ventas de otra empresa/sucursal. Se resuelve con una
+    // regla pura y se comprueba ANTES de tocar estado, inventario, pagos o caja.
+    const scopeDecision = resolveSaleCancelScope({
+      saleSucursalId: sale.sucursalId,
+      authBranchId: branchId,
+    })
+    if (!scopeDecision.allowed) {
+      throw createHttpError(404, 'La venta no fue encontrada.', scopeDecision.code)
+    }
+
+    const [existingExchange, existingCreditNote] = await Promise.all([
+      tx.cambioVenta.findFirst({
+        where: {
+          ventaOriginalId: sale.id,
+          deletedAt: null,
+        },
+        select: { id: true },
+      }),
+      tx.xmlPeruNotaCredito.findFirst({
+        where: { ventaId: sale.id },
+        select: { id: true },
+      }),
+    ])
+    if (existingExchange || existingCreditNote) {
+      throw createHttpError(
+        409,
+        'No se puede anular: esta venta ya tiene un cambio o una nota de credito vinculada. Continua el proceso existente para evitar duplicar la devolucion.',
+        'VENTA_CON_PROCESO_ACTIVO',
+      )
+    }
+
+    if (sale.tipoComprobante === TipoComprobante.BOLETA || sale.tipoComprobante === TipoComprobante.FACTURA) {
+      throw createHttpError(409, 'Las boletas y facturas electrÃ³nicas no se anulan desde esta acciÃ³n. Emite primero una nota de crÃ©dito desde el comprobante; el reembolso y la devoluciÃ³n de inventario se gestionan por separado.')
+    }
+
     if (sale.estado === EstadoVenta.ANULADA) {
-      throw createHttpError(400, 'La venta ya está anulada.')
+      throw createHttpError(400, 'La venta ya estÃ¡ anulada.')
+    }
+
+    // Reclama el estado antes de los efectos para impedir anulaciones
+    // simultÃ¡neas desde pestaÃ±as distintas. Si un paso falla, la transacciÃ³n
+    // revierte esta marca junto con el resto de cambios.
+    const claimed = await tx.venta.updateMany({
+      where: {
+        id: sale.id,
+        sucursalId: sale.sucursalId,
+        deletedAt: null,
+        estado: sale.estado,
+      },
+      data: { estado: EstadoVenta.ANULADA, updatedById: userId },
+    })
+    if (claimed.count !== 1) {
+      throw createHttpError(409, 'La venta ya fue anulada o cambiÃ³ durante la operaciÃ³n.')
     }
 
     const saleOutstandingAmount = decimalToNumber(sale.saldoPendiente)
@@ -1991,8 +2413,8 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
 
     const returnReason = await ensureMovementReason(tx, userId, {
       code: 'DEVOLUCION_VENTA',
-      name: 'Devolución por anulación de venta',
-      description: 'Ingreso de inventario registrado desde la anulación de una venta.',
+      name: 'Devolucion por anulacion de venta (cuarentena)',
+      description: 'Producto recibido por anulacion; queda bloqueado hasta su revision.',
       type: TipoMovimientoInventario.ENTRADA,
     })
 
@@ -2011,18 +2433,19 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
         if (!lot) continue
 
         const allocatedAmount = decimalToNumber(lotAssignment.cantidad)
-        const nextAvailable = decimalToNumber(lot.stockDisponible) + allocatedAmount
+        const available = decimalToNumber(lot.stockDisponible)
+        const nextBlocked = decimalToNumber(lot.stockBloqueado) + allocatedAmount
         const nextStatus = resolveLotStatus({
           expiryDate: lot.fechaVencimiento,
-          availableUnits: nextAvailable,
+          availableUnits: available,
           reservedUnits: decimalToNumber(lot.stockReservado),
-          blockedUnits: decimalToNumber(lot.stockBloqueado),
+          blockedUnits: nextBlocked,
         })
 
         await tx.lote.update({
           where: { id: lot.id },
           data: {
-            stockDisponible: nextAvailable,
+            stockBloqueado: nextBlocked,
             estado: nextStatus,
             updatedById: userId,
           },
@@ -2040,9 +2463,9 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
             origen: OrigenMovimientoInventario.DEVOLUCION_VENTA,
             cantidad: allocatedAmount,
             costoUnitario: lotAssignment.costoUnitario,
-            stockResultante: nextAvailable,
-            referencia: `Anulación venta ${saleId.slice(0, 8).toUpperCase()} lote ${lot.numeroLote}`,
-            observaciones: toOptionalString(observaciones),
+            stockResultante: available,
+            referencia: `AnulaciÃ³n venta ${saleId.slice(0, 8).toUpperCase()} lote ${lot.numeroLote}`,
+            observaciones: toOptionalString(payload.observaciones),
             createdById: userId,
             updatedById: userId,
           },
@@ -2057,18 +2480,41 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
           ? OperacionCaja.EGRESO 
           : OperacionCaja.INGRESO
 
+        const turnoCajaIdAjuste = await resolveTurnoCajaIdForMovement(tx, {
+          userId,
+          branchId: sale.sucursalId ?? branchId,
+          companyId,
+          aperturaCajaId: movimiento.aperturaCajaId,
+        })
+
         await tx.movimientoCaja.create({
           data: {
             aperturaCajaId: movimiento.aperturaCajaId,
             tipo: TipoMovimientoCaja.AJUSTE,
             operacion: reverseOperacion,
             monto: movimiento.monto,
-            referencia: `Reversión anulación venta ${saleId.slice(0, 8).toUpperCase()}`,
+            referencia: `ReversiÃ³n anulaciÃ³n venta ${saleId.slice(0, 8).toUpperCase()}`,
             formaPagoId: movimiento.formaPagoId,
-            observaciones: toOptionalString(observaciones),
+            observaciones: toOptionalString(payload.observaciones),
+            turnoCajaId: turnoCajaIdAjuste,
             createdById: userId,
             updatedById: userId,
           },
+        })
+
+        // Trazabilidad del resumen digital: si el pago original era digital y su
+        // turno ya fue cerrado (tiene snapshot), se registra el ajuste posterior
+        // sin sobrescribir el resumen del cierre. Si el turno sigue activo o el
+        // medio es efectivo, no se crea nada (la reversiÃ³n ya vive en el libro).
+        await recordDigitalSummaryAdjustmentForReverseMovement(tx, {
+          turnoCajaId: movimiento.turnoCajaId,
+          formaPagoId: movimiento.formaPagoId,
+          codigoFormaPago: movimiento.formaPago?.codigo ?? null,
+          monto: decimalToNumber(movimiento.monto),
+          ventaId: saleId,
+          usuarioId: userId,
+          tipo: 'ANULACION',
+          motivo: `AnulaciÃ³n venta ${saleId.slice(0, 8).toUpperCase()}`,
         })
       }
     }
@@ -2077,10 +2523,32 @@ export async function cancelSale(saleId: string, request: FastifyRequest, observ
       where: { id: saleId },
       data: {
         estado: EstadoVenta.ANULADA,
-        observaciones: toOptionalString(observaciones),
+        observaciones: toOptionalString(payload.observaciones),
         updatedById: userId,
       },
       include: saleInclude,
+    })
+
+    // Trazabilidad de la anulaciÃ³n: mismo `transaction` que el cambio de estado
+    // y los efectos (inventario, pagos, caja y resumen digital). Si la auditorÃ­a
+    // falla, se revierte toda la anulaciÃ³n. Registra actor, venta, alcance
+    // (empresa/sucursal), estado anterior y nuevo, y motivo. El identificador de
+    // la acciÃ³n es el `id` de esta fila; se fija la fecha/hora con `fechaEvento`.
+    await tx.auditoria.create({
+      data: {
+        ...buildSaleCancellationAudit({
+          saleId,
+          usuarioId: userId,
+          empresaId: companyId,
+          sucursalId: sale.sucursalId,
+          estadoAnterior: sale.estado,
+          estadoNuevo: EstadoVenta.ANULADA,
+          motivo: reasonDecision.motivo,
+          direccionIp: request.ip ?? null,
+          userAgent: request.headers['user-agent'] ?? null,
+        }),
+        fechaEvento: new Date(),
+      },
     })
 
     const codeMap = await buildSaleCodeMap()

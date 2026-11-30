@@ -32,6 +32,8 @@ export type AuthPermission =
   | 'proveedores.manage'
   | 'caja.read'
   | 'caja.manage'
+  | 'caja.cierre.manage'
+  | 'caja.turnos.supervisar'
   | 'usuarios.read'
   | 'usuarios.manage'
   | 'sesiones.read'
@@ -74,6 +76,8 @@ export type AuthSession = {
     id: string
     email: string
     fullName: string
+    givenNames: string
+    firstSurname: string
     roleName: string
     companyId: string
     companyName: string
