@@ -72,8 +72,13 @@ export async function issueXmlPeruCreditNote(saleId: string, companyId: string, 
     const safePendingRetry = priorNote?.estado === 'PENDIENTE_REVISION' && !priorNote.externalId
     if (priorNote && priorNote.externalId) throw Object.assign(new Error('Ya existe una nota de crédito enviada para este comprobante. No generes otra mientras su estado esté en revisión.'), { statusCode: 409 })
     if (priorNote && !safePendingRetry && !['ERROR_VALIDACION', 'RECHAZADO'].includes(priorNote.estado)) throw Object.assign(new Error('Ya existe una nota de crédito en curso para este comprobante.'), { statusCode: 409 })
-    if (sale.tipoComprobante === TipoComprobante.FACTURA && (!sale.cliente || sale.cliente.tipoDocumento !== 'RUC' || !sale.cliente.numeroDocumento)) throw Object.assign(new Error('La factura debe conservar el cliente RUC original para emitir la nota.'), { statusCode: 409 })
-    if (sale.cliente && (!sale.cliente.numeroDocumento || !['RUC', 'DNI'].includes(sale.cliente.tipoDocumento ?? ''))) throw Object.assign(new Error('El cliente de la venta no tiene un documento compatible con la nota.'), { statusCode: 409 })
+    const snapshot = sale.clienteSnapshot && typeof sale.clienteSnapshot === 'object' && !Array.isArray(sale.clienteSnapshot)
+      ? sale.clienteSnapshot as { tipoDocumento?: string; numeroDocumento?: string; nombre?: string }
+      : null
+    const customerType = sale.cliente?.tipoDocumento ?? snapshot?.tipoDocumento ?? null
+    const customerNumber = sale.cliente?.numeroDocumento ?? snapshot?.numeroDocumento ?? null
+    if (sale.tipoComprobante === TipoComprobante.FACTURA && (customerType !== 'RUC' || !customerNumber)) throw Object.assign(new Error('La factura debe conservar el RUC original para emitir la nota.'), { statusCode: 409 })
+    if (customerNumber && (!customerType || !['RUC', 'DNI'].includes(customerType))) throw Object.assign(new Error('El cliente de la venta no tiene un documento compatible con la nota.'), { statusCode: 409 })
 
     const effectiveReasonCode = safePendingRetry ? priorNote.codigoMotivo as ReasonCode : reasonCode
     const fullReturnOperation = effectiveReasonCode === '06' ? findFullOperationalReturn(sale) : null
@@ -122,7 +127,10 @@ export async function issueXmlPeruCreditNote(saleId: string, companyId: string, 
         porcentajeIgv: detail.afectacionIgv === 'GRAVADO' ? Number(detail.porcentajeImpuesto ?? 18) : 0,
       }
     })
-    const clientType = sale.cliente?.tipoDocumento === 'RUC' ? '6' : '1'
+    const clientType = customerType === 'RUC' ? '6' : '1'
+    const clientName = sale.cliente
+      ? sale.cliente.razonSocial || sale.cliente.nombreCompleto || `${sale.cliente.nombres ?? ''} ${sale.cliente.apellidos ?? ''}`.trim()
+      : snapshot?.nombre
     const payload = {
       tipoDoc: '07', serie: noteSerie, correlativo: reserved.number,
       fechaEmision: peruDate(new Date()), tipoMoneda: company.monedaBase,
@@ -132,7 +140,7 @@ export async function issueXmlPeruCreditNote(saleId: string, companyId: string, 
         provincia: branch.provincia?.trim().toUpperCase(), distrito: branch.distrito?.trim().toUpperCase(),
         direccion: branch.direccion || company.direccion, codigoPais: 'PE',
       } },
-      cliente: sale.cliente ? { tipoDoc: clientType, numDoc: sale.cliente.numeroDocumento!.replace(/\D/g, ''), nombre: sale.cliente.razonSocial || sale.cliente.nombreCompleto || `${sale.cliente.nombres ?? ''} ${sale.cliente.apellidos ?? ''}`.trim() } : { tipoDoc: '1', numDoc: '00000000', nombre: 'CLIENTES VARIOS' },
+      cliente: customerNumber ? { tipoDoc: clientType, numDoc: customerNumber.replace(/\D/g, ''), nombre: clientName || 'CLIENTE' } : { tipoDoc: '1', numDoc: '00000000', nombre: 'CLIENTES VARIOS' },
       items: details,
       documentoAfectado: { id: `${sale.serie}-${sale.numero}`, tipoDoc: tipoDocumento, fechaEmision: peruDate(sale.fechaEmision) },
       codMotivo: effectiveReasonCode, desMotivo: description,

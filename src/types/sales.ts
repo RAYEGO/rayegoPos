@@ -119,6 +119,7 @@ export type SalesDashboardResponse = {
     customers: Array<{
       id: string
       name: string
+      tipoDocumento: string | null
       documentNumber: string | null
       permitirCredito: boolean
       limiteCredito: number
@@ -159,9 +160,18 @@ export type CreateSaleVentaRapidaItem = {
 
 export type CreateSaleItem = CreateSaleProductoRegistradoItem | CreateSaleVentaRapidaItem
 
+/** Datos fiscales temporales de una consulta DNI/RUC; no crean un cliente en el padrón. */
+export type SaleCustomerSnapshot = {
+  tipoDocumento: 'DNI' | 'RUC'
+  numeroDocumento: string
+  nombre: string
+  direccion?: string | null
+}
+
 export type CreateSalePayload = {
   sucursalId?: string
   clienteId?: string
+  clienteSnapshot?: SaleCustomerSnapshot
   tipoComprobante?: 'TICKET' | 'BOLETA' | 'FACTURA'
   observaciones?: string
   // Etapa 4: clave de idempotencia por intento de emisión (UUID generado en el
@@ -224,7 +234,7 @@ export type SaleReceiptResponse = {
     telefono: string | null
   }
   customer: {
-    id: string
+    id: string | null
     nombre: string
     tipoDocumento: string | null
     numeroDocumento: string | null

@@ -157,6 +157,20 @@ function discountCapLabel(cap: DiscountCapResult): string {
   return `Rol · máximo ${value.toFixed(0)}%`
 }
 
+function saleSnapshotFromLookup(customer: CustomerLookupApiPeruPayload): SaleCustomerSnapshot | null {
+  const apellidos = customer.apellidos ?? [customer.apellidoPaterno, customer.apellidoMaterno].filter(Boolean).join(' ')
+  const nombre = customer.tipoDocumento === 'RUC'
+    ? customer.razonSocial?.trim()
+    : [customer.nombres, apellidos].filter(Boolean).join(' ').trim()
+  if (!nombre) return null
+  return {
+    tipoDocumento: customer.tipoDocumento,
+    numeroDocumento: customer.numeroDocumento,
+    nombre,
+    direccion: customer.direccion?.trim() || null,
+  }
+}
+
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { useNavigate } from 'react-router-dom'
@@ -177,7 +191,7 @@ import { canExchangeSaleWithRoles, canShowSaleExchangeAction } from '@/lib/saleE
 import { CustomerFormDialog } from '@/components/customers/CustomerFormDialog'
 import type { CustomerFormValues } from '@/components/customers/customerFormSchema'
 import type { CustomerLookupResponse, CustomerLookupApiPeruPayload } from '@/types/customers'
-import type { CreateSalePayload, SaleReceiptResponse, SalesDashboardResponse } from '@/types/sales'
+import type { CreateSalePayload, SaleCustomerSnapshot, SaleReceiptResponse, SalesDashboardResponse } from '@/types/sales'
 import { toast } from 'sonner'
 
 const checkoutPaymentMethods = [
@@ -706,6 +720,7 @@ export function VentasPage() {
   const [isClassicCustomerPickerOpen, setIsClassicCustomerPickerOpen] = useState(false)
   const [customerLookupLoading, setCustomerLookupLoading] = useState(false)
   const [customerLookupResult, setCustomerLookupResult] = useState<CustomerLookupResponse | null>(null)
+  const [selectedCustomerSnapshot, setSelectedCustomerSnapshot] = useState<SaleCustomerSnapshot | null>(null)
   const [customerRegisterOpen, setCustomerRegisterOpen] = useState(false)
   const [customerRegisterInitialValues, setCustomerRegisterInitialValues] = useState<Partial<CustomerFormValues> | null>(null)
   const [recentlyCreatedCustomers, setRecentlyCreatedCustomers] = useState<Array<SalesDashboardResponse['options']['customers'][number]>>([])
@@ -992,6 +1007,25 @@ export function VentasPage() {
     [options.customers, watchedCustomerId],
   )
 
+  const selectedFiscalDocumentType =
+    selectedCustomerSnapshot?.tipoDocumento ??
+    (selectedCustomer?.tipoDocumento === 'DNI' || selectedCustomer?.tipoDocumento === 'RUC'
+      ? selectedCustomer.tipoDocumento
+      : null)
+  const selectedFiscalDocumentNumber = (
+    selectedCustomerSnapshot?.numeroDocumento ?? selectedCustomer?.documentNumber ?? ''
+  ).replace(/\D/g, '')
+  const hasValidDni = selectedFiscalDocumentType === 'DNI' && /^\d{8}$/.test(selectedFiscalDocumentNumber)
+  const hasValidRuc = selectedFiscalDocumentType === 'RUC' && /^\d{11}$/.test(selectedFiscalDocumentNumber)
+  const canSelectBoleta = hasValidDni || hasValidRuc
+  const canSelectFactura = hasValidRuc
+  const receiptCustomerError =
+    watchedReceiptType === 'BOLETA' && !canSelectBoleta
+      ? 'Para emitir boleta, selecciona un cliente con DNI o RUC válido.'
+      : watchedReceiptType === 'FACTURA' && !canSelectFactura
+        ? 'Para emitir factura, selecciona un cliente con RUC válido.'
+        : null
+
   const customerSearchClean = customerSearchInput.replace(/\s+/g, '').trim()
 
   const detectedCustomerDocType: '' | 'DNI' | 'RUC' = useMemo(() => {
@@ -1075,20 +1109,6 @@ export function VentasPage() {
     }
   }, [accessToken, customerSearchClean, foundCustomer, detectedCustomerDocType, handleUnauthorized])
 
-  function openRegisterFromLookup(payload: CustomerLookupApiPeruPayload) {
-    const initial: Partial<CustomerFormValues> = {
-      tipoPersona: payload.tipoPersona,
-      tipoDocumento: payload.tipoDocumento,
-      numeroDocumento: payload.numeroDocumento,
-      nombres: payload.nombres ?? '',
-      apellidos: payload.apellidos ?? '',
-      razonSocial: payload.razonSocial ?? '',
-      direccion: payload.direccion ?? '',
-    }
-    setCustomerRegisterInitialValues(initial)
-    setCustomerRegisterOpen(true)
-  }
-
   function openRegisterManualFromLookup() {
     const tipoDoc = detectedCustomerDocType || resolvedCustomerDocType || ''
     const initial: Partial<CustomerFormValues> = {
@@ -1106,11 +1126,29 @@ export function VentasPage() {
   // de venta. El toast queda solo como confirmación adicional.
   function selectShowroomSale() {
     checkoutForm.setValue('clienteId', 'SHOWROOM', { shouldDirty: false })
+    setSelectedCustomerSnapshot(null)
     setCustomerSearchInput('')
     setCustomerManualDocType('')
     setCustomerLookupLoading(false)
     setCustomerLookupResult(null)
     toast.info('Venta mostrador seleccionada.')
+  }
+
+  function selectCustomerSnapshot(customer: CustomerLookupApiPeruPayload) {
+    const snapshot = saleSnapshotFromLookup(customer)
+    if (!snapshot) {
+      toast.error('La consulta no devolvió un nombre válido para esta venta.')
+      return
+    }
+    checkoutForm.setValue('clienteId', 'SHOWROOM', { shouldDirty: false })
+    setSelectedCustomerSnapshot(snapshot)
+    setCustomerSearchInput('')
+    setCustomerManualDocType('')
+    setCustomerLookupLoading(false)
+    setCustomerLookupResult(null)
+    toast.success('Cliente seleccionado solo para esta venta.', {
+      description: 'No se agregará al padrón de clientes.',
+    })
   }
 
   const customerAllowsCredit = selectedCustomer?.permitirCredito ?? false
@@ -1131,7 +1169,7 @@ export function VentasPage() {
 
   const paymentBalanceError =
     requiresFullPayment && estimatedOutstanding > 0
-      ? watchedCustomerId === 'SHOWROOM'
+      ? watchedCustomerId === 'SHOWROOM' && !selectedCustomerSnapshot
         ? 'Las ventas de mostrador deben quedar completamente pagadas.'
         : 'El cliente seleccionado no tiene crédito habilitado. La venta debe quedar completamente pagada.'
       : customerAllowsCredit && estimatedOutstanding > availableCreditAmount
@@ -1475,6 +1513,27 @@ export function VentasPage() {
       return
     }
 
+    const selectedCustomerForSale = values.clienteId && values.clienteId !== 'SHOWROOM'
+      ? options.customers.find((customer) => customer.id === values.clienteId) ?? null
+      : null
+    const saleDocumentType = selectedCustomerSnapshot?.tipoDocumento ??
+      (selectedCustomerForSale?.tipoDocumento === 'DNI' || selectedCustomerForSale?.tipoDocumento === 'RUC'
+        ? selectedCustomerForSale.tipoDocumento
+        : null)
+    const saleDocumentNumber = (
+      selectedCustomerSnapshot?.numeroDocumento ?? selectedCustomerForSale?.documentNumber ?? ''
+    ).replace(/\D/g, '')
+    const saleHasDni = saleDocumentType === 'DNI' && /^\d{8}$/.test(saleDocumentNumber)
+    const saleHasRuc = saleDocumentType === 'RUC' && /^\d{11}$/.test(saleDocumentNumber)
+    if (values.tipoComprobante === 'BOLETA' && !saleHasDni && !saleHasRuc) {
+      toast.error('Para emitir boleta, selecciona un cliente con DNI o RUC válido.')
+      return
+    }
+    if (values.tipoComprobante === 'FACTURA' && !saleHasRuc) {
+      toast.error('Para emitir factura, selecciona un cliente con RUC válido.')
+      return
+    }
+
     if (
       (values.tipoComprobante === 'BOLETA' || values.tipoComprobante === 'FACTURA') &&
       options.billingSetup?.ready !== true
@@ -1498,7 +1557,7 @@ export function VentasPage() {
       cartMetrics.total - Math.min(cartMetrics.total, paidAmount),
     )
     const customerId = values.clienteId ?? 'SHOWROOM'
-    const isShowroom = customerId === 'SHOWROOM'
+    const isShowroom = customerId === 'SHOWROOM' && !selectedCustomerSnapshot
     const selectedCustomer =
       isShowroom ? null : options.customers.find((customer) => customer.id === customerId) ?? null
     const customerAllowsCredit = selectedCustomer?.permitirCredito ?? false
@@ -1554,6 +1613,7 @@ export function VentasPage() {
 
     const payloadWithoutKey: Omit<CreateSalePayload, 'idempotencyKey'> = {
       clienteId: values.clienteId && values.clienteId !== 'SHOWROOM' ? values.clienteId : undefined,
+      clienteSnapshot: selectedCustomerSnapshot ?? undefined,
       tipoComprobante: values.tipoComprobante,
       observaciones: values.observaciones,
       items: cartItems.map((item) => {
@@ -1633,6 +1693,7 @@ export function VentasPage() {
       setCartItems([])
       setIsCartPanelOpen(false)
       setExpandedCartDiscounts({})
+      setSelectedCustomerSnapshot(null)
       checkoutForm.reset(defaultCheckoutFormValues)
       await loadDashboard()
     } catch (nextError) {
@@ -2660,7 +2721,7 @@ export function VentasPage() {
                   <div className="min-w-0">
                       <p className="font-medium text-foreground">Datos de venta</p>
                       <p className="truncate text-xs text-muted-foreground">
-                        {selectedCustomer?.name ??
+                        {selectedCustomerSnapshot?.nombre ?? selectedCustomer?.name ??
                           (customerSearchClean ? 'Búsqueda de cliente' : 'Venta mostrador')}
                         {' · '}
                         {watchedReceiptType === 'FACTURA'
@@ -2719,6 +2780,10 @@ export function VentasPage() {
                         <Input
                           value={customerSearchInput}
                           onChange={(e) => {
+                            if (selectedCustomerSnapshot) {
+                              setSelectedCustomerSnapshot(null)
+                              checkoutForm.setValue('clienteId', 'SHOWROOM', { shouldDirty: false })
+                            }
                             setCustomerSearchInput(e.target.value)
                             if (customerManualDocType) setCustomerManualDocType('')
                           }}
@@ -2728,7 +2793,28 @@ export function VentasPage() {
                         />
                       </div>
 
-                      {customerSearchClean ? (
+                      {selectedCustomerSnapshot ? (
+                        <div className="flex items-center justify-between gap-3 rounded-xl border border-primary/30 bg-primary/5 p-2.5 sm:p-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-green-600" />
+                              <p className="truncate text-sm font-medium text-foreground">{selectedCustomerSnapshot.nombre}</p>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-muted-foreground">
+                              {selectedCustomerSnapshot.tipoDocumento} · {selectedCustomerSnapshot.numeroDocumento} · Solo esta venta; no se guarda en Clientes
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 shrink-0 px-2.5 text-xs"
+                            onClick={() => setSelectedCustomerSnapshot(null)}
+                          >
+                            Quitar
+                          </Button>
+                        </div>
+                      ) : customerSearchClean ? (
                         <div className="space-y-2">
                           {detectedCustomerDocType ? (
                             <div className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -2826,6 +2912,7 @@ export function VentasPage() {
                                     variant="secondary"
                                     className="h-8 px-2.5 text-xs"
                                     onClick={() => {
+                                      setSelectedCustomerSnapshot(null)
                                       checkoutForm.setValue('clienteId', foundCustomer.id, {
                                         shouldDirty: false,
                                       })
@@ -2914,21 +3001,11 @@ export function VentasPage() {
                                     <Button
                                       type="button"
                                       size="sm"
-                                      variant="outline"
-                                      className="h-8 px-2.5 text-xs"
-                                      onClick={selectShowroomSale}
-                                    >
-                                      Venta mostrador
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="sm"
-                                      variant="primary"
+                                      variant="secondary"
                                       className="h-8 gap-1.5 px-2.5 text-xs"
-                                      onClick={() => openRegisterFromLookup(customerLookupResult.cliente)}
+                                      onClick={() => selectCustomerSnapshot(customerLookupResult.cliente)}
                                     >
-                                      <UserPlus className="h-3.5 w-3.5" />
-                                      Registrar cliente
+                                      Seleccionar
                                     </Button>
                                   </div>
                                 </div>
@@ -2989,7 +3066,10 @@ export function VentasPage() {
                             render={({ field }) => (
                               <Select
                                 value={field.value || 'SHOWROOM'}
-                                onValueChange={field.onChange}
+                                onValueChange={(value) => {
+                                  setSelectedCustomerSnapshot(null)
+                                  field.onChange(value)
+                                }}
                               >
                                 <SelectTrigger className="h-9">
                                   <SelectValue placeholder="Seleccionar cliente" />
@@ -3020,23 +3100,43 @@ export function VentasPage() {
                         render={({ field }) => (
                           <div className="flex flex-wrap gap-2">
                             {checkoutReceiptTypes.map(({ code, label, Icon }) => (
+                              (() => {
+                                const allowed = code === 'TICKET' ||
+                                  (code === 'BOLETA' && canSelectBoleta) ||
+                                  (code === 'FACTURA' && canSelectFactura)
+                                return (
                               <Button
                                 key={code}
                                 type="button"
                                 variant={field.value === code ? 'primary' : 'outline'}
                                 className="h-10 gap-1.5 px-2.5"
                                 aria-pressed={field.value === code}
-                                disabled={isSubmitting}
+                                disabled={isSubmitting || !allowed}
+                                title={!allowed
+                                  ? code === 'FACTURA'
+                                    ? 'Selecciona un cliente con RUC para habilitar Factura.'
+                                    : 'Selecciona un cliente con DNI o RUC para habilitar Boleta.'
+                                  : undefined}
                                 onBlur={field.onBlur}
                                 onClick={() => field.onChange(code)}
                               >
                                 <Icon aria-hidden="true" />
                                 {label}
                               </Button>
+                                )
+                              })()
                             ))}
                           </div>
                         )}
                       />
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Ticket no requiere documento. Boleta requiere DNI o RUC; Factura requiere RUC.
+                      </p>
+                      {receiptCustomerError ? (
+                        <p role="alert" className="mt-1 text-xs font-medium text-destructive">
+                          {receiptCustomerError}
+                        </p>
+                      ) : null}
                     </fieldset>
 
                     {electronicReceiptSelected && electronicReceiptBlocked ? (
@@ -3541,6 +3641,7 @@ export function VentasPage() {
           const shaped: SalesDashboardResponse['options']['customers'][number] = {
             id: item.id,
             name: displayName,
+            tipoDocumento: item.tipoDocumento,
             documentNumber: item.numeroDocumento,
             permitirCredito: item.permitirCredito,
             limiteCredito: item.limiteCredito,

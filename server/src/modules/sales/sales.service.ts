@@ -205,6 +205,12 @@ type CreateSaleItem = CreateSaleItemProductoRegistrado | CreateSaleItemVentaRapi
 type CreateSalePayload = {
   sucursalId?: string
   clienteId?: string
+  clienteSnapshot?: {
+    tipoDocumento: 'DNI' | 'RUC'
+    numeroDocumento: string
+    nombre: string
+    direccion?: string | null
+  }
   tipoComprobante?: TipoComprobante
   observaciones?: string
   /**
@@ -310,9 +316,11 @@ function getCustomerDisplayName(
       }
     | null
     | undefined,
+  snapshotValue?: Prisma.JsonValue | null,
 ) {
+  const snapshot = readSaleCustomerSnapshot(snapshotValue)
   if (!customer) {
-    return 'Venta mostrador'
+    return snapshot?.nombre ?? 'Venta mostrador'
   }
 
   return (
@@ -321,6 +329,31 @@ function getCustomerDisplayName(
     `${customer.nombres ?? ''} ${customer.apellidos ?? ''}`.trim() ??
     'Cliente'
   )
+}
+
+type SaleCustomerSnapshot = NonNullable<CreateSalePayload['clienteSnapshot']>
+
+function readSaleCustomerSnapshot(value: Prisma.JsonValue | null | undefined): SaleCustomerSnapshot | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const snapshot = value as Prisma.JsonObject
+  const tipoDocumento = snapshot.tipoDocumento
+  const numeroDocumento = snapshot.numeroDocumento
+  const nombre = snapshot.nombre
+  const direccion = snapshot.direccion
+  if (
+    (tipoDocumento !== 'DNI' && tipoDocumento !== 'RUC') ||
+    typeof numeroDocumento !== 'string' ||
+    typeof nombre !== 'string' ||
+    !nombre.trim()
+  ) {
+    return null
+  }
+  return {
+    tipoDocumento,
+    numeroDocumento,
+    nombre,
+    direccion: typeof direccion === 'string' ? direccion : null,
+  }
 }
 
 function buildSaleCode(index: number) {
@@ -358,7 +391,7 @@ function buildSaleEmissionResult(sale: SaleWithRelations): SaleEmissionResult {
       code:
         formatDocumentNumber({ serie: sale.serie, numero: sale.numero }) ??
         `VNT-${sale.id.slice(0, 6).toUpperCase()}`,
-      customerName: getCustomerDisplayName(sale.cliente),
+        customerName: getCustomerDisplayName(sale.cliente, sale.clienteSnapshot),
       cashierName: formatFullName(sale.usuarioResponsable),
       totalAmount,
       // Los pagos no se guardan como suma aparte; se derivan de los importes
@@ -565,7 +598,7 @@ function mapRecentSale(sale: SaleWithRelations, codeMap: Map<string, string>) {
   return {
     id: sale.id,
     code,
-    customerName: getCustomerDisplayName(sale.cliente),
+    customerName: getCustomerDisplayName(sale.cliente, sale.clienteSnapshot),
     cashierName: formatFullName(sale.usuarioResponsable),
     branchId: sale.sucursalId,
     branchName: sale.sucursal.nombre,
@@ -614,7 +647,7 @@ function mapDispensations(sales: SaleWithRelations[], codeMap: Map<string, strin
           codeMap.get(sale.id) ??
           `VNT-${sale.id.slice(0, 6).toUpperCase()}`,
         productName: detail.producto!.nombre,
-        customerName: getCustomerDisplayName(sale.cliente),
+        customerName: getCustomerDisplayName(sale.cliente, sale.clienteSnapshot),
         cashierName: formatFullName(sale.usuarioResponsable),
         dispensedAt: formatDateTime(sale.fechaEmision),
         lotCodes: detail.lotesAsignados.map((item) => item.lote.numeroLote),
@@ -818,6 +851,7 @@ export async function getSalesDashboard(
         id: true,
         nombreCompleto: true,
         razonSocial: true,
+        tipoDocumento: true,
         numeroDocumento: true,
         permitirCredito: true,
         limiteCredito: true,
@@ -1069,6 +1103,7 @@ export async function getSalesDashboard(
       customers: customers.map((customer) => ({
         id: customer.id,
         name: customer.nombreCompleto ?? customer.razonSocial ?? 'Cliente',
+        tipoDocumento: customer.tipoDocumento,
         documentNumber: customer.numeroDocumento,
         permitirCredito: customer.permitirCredito,
         limiteCredito: decimalToNumber(customer.limiteCredito),
@@ -1111,6 +1146,7 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
   const incomingFingerprint = buildSaleFingerprint({
     sucursalId: targetBranchId,
     clienteId: payload.clienteId ?? null,
+    clienteSnapshot: payload.clienteSnapshot ?? null,
     tipoComprobante: payload.tipoComprobante ?? null,
     // `observaciones` de la venta y `referenciaExterna`/`observaciones` de cada
     // pago se persisten, por lo que forman parte de la huella: reutilizar la
@@ -1333,6 +1369,19 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
 
     if (payload.clienteId && !customer) {
       throw createHttpError(404, 'El cliente seleccionado no estÃ¡ disponible.')
+    }
+
+    const recipientDocumentType = payload.clienteSnapshot?.tipoDocumento ?? customer?.tipoDocumento ?? null
+    const recipientDocumentNumber = (
+      payload.clienteSnapshot?.numeroDocumento ?? customer?.numeroDocumento ?? ''
+    ).replace(/\D/g, '')
+    const recipientHasDni = recipientDocumentType === 'DNI' && /^\d{8}$/.test(recipientDocumentNumber)
+    const recipientHasRuc = recipientDocumentType === 'RUC' && /^\d{11}$/.test(recipientDocumentNumber)
+    if (requestedDocumentType === TipoComprobante.BOLETA && !recipientHasDni && !recipientHasRuc) {
+      throw createHttpError(409, 'Para emitir una boleta, selecciona un cliente con DNI o RUC vÃ¡lido.')
+    }
+    if (requestedDocumentType === TipoComprobante.FACTURA && !recipientHasRuc) {
+      throw createHttpError(409, 'Para emitir una factura, selecciona un cliente con RUC vÃ¡lido.')
     }
 
     if (products.length !== registeredProductItems.length) {
@@ -1735,6 +1784,9 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       data: {
         sucursalId: targetBranchId,
         clienteId: payload.clienteId,
+        clienteSnapshot: payload.clienteSnapshot
+          ? (payload.clienteSnapshot as Prisma.InputJsonValue)
+          : undefined,
         usuarioResponsableId: userId,
         serieDocumentoId: serieUpdate.id,
         tipoComprobante,
@@ -2043,6 +2095,7 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
       xmlPeruHash: true,
       xmlPeruMensaje: true,
       xmlPeruEmitidoAt: true,
+      clienteSnapshot: true,
       notasCredito: { orderBy: { createdAt: 'asc' }, select: { id: true, serie: true, numero: true, codigoMotivo: true, descripcionMotivo: true, estado: true, externalId: true, environment: true, filename: true, mensaje: true, emitidoAt: true, cambioVenta: { select: { id: true, codigo: true, estado: true, totalDevuelto: true } } } },
       observaciones: true,
       sucursal: {
@@ -2144,6 +2197,7 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
   const documentNumber =
     formatDocumentNumber({ serie: sale.serie, numero: sale.numero }) ??
     `VNT-${sale.id.slice(0, 8).toUpperCase()}`
+  const customerSnapshot = readSaleCustomerSnapshot(sale.clienteSnapshot)
 
   return {
     document: {
@@ -2184,7 +2238,16 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
           direccion: sale.cliente.direccion,
           telefono: sale.cliente.telefono,
         }
-      : null,
+      : customerSnapshot
+        ? {
+            id: null,
+            nombre: customerSnapshot.nombre,
+            tipoDocumento: customerSnapshot.tipoDocumento,
+            numeroDocumento: customerSnapshot.numeroDocumento,
+            direccion: customerSnapshot.direccion ?? null,
+            telefono: null,
+          }
+        : null,
     cashierName: formatFullName(sale.usuarioResponsable),
     items: sale.detalles.map((detail) => {
       const baseQuantity = decimalToNumber(detail.cantidad)

@@ -53,6 +53,12 @@ export type SaleFingerprintPayment = {
 export type SaleFingerprintPayload = {
   sucursalId?: string | null
   clienteId?: string | null
+  clienteSnapshot?: {
+    tipoDocumento: string
+    numeroDocumento: string
+    nombre: string
+    direccion?: string | null
+  } | null
   tipoComprobante?: string | null
   observaciones?: string | null
   items: ReadonlyArray<SaleFingerprintItem>
@@ -145,6 +151,14 @@ export function normalizeSaleFingerprint(payload: SaleFingerprintPayload): strin
   return JSON.stringify({
     sucursalId: payload.sucursalId ?? null,
     clienteId: payload.clienteId ?? null,
+    clienteSnapshot: payload.clienteSnapshot
+      ? {
+          tipoDocumento: payload.clienteSnapshot.tipoDocumento,
+          numeroDocumento: normalizeText(payload.clienteSnapshot.numeroDocumento),
+          nombre: normalizeText(payload.clienteSnapshot.nombre),
+          direccion: normalizeText(payload.clienteSnapshot.direccion),
+        }
+      : null,
     tipoComprobante: payload.tipoComprobante ?? 'TICKET',
     observaciones: normalizeText(payload.observaciones),
     items,

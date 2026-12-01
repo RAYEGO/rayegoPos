@@ -60,6 +60,12 @@ const createSaleItemSchema = z.union([
 const createSaleSchema = z.object({
   sucursalId: z.string().uuid().optional(),
   clienteId: z.string().uuid().optional(),
+  clienteSnapshot: z.object({
+    tipoDocumento: z.enum(['DNI', 'RUC']),
+    numeroDocumento: z.string().trim().regex(/^(?:\d{8}|\d{11})$/),
+    nombre: z.string().trim().min(1).max(200),
+    direccion: z.string().trim().max(200).nullable().optional(),
+  }).optional(),
   tipoComprobante: z.nativeEnum(TipoComprobante).optional(),
   observaciones: z.string().max(255).optional(),
   // Etapa 4: clave de idempotencia por intento de emisión, generada en el
@@ -77,6 +83,32 @@ const createSaleSchema = z.object({
       }),
     )
     .default([]),
+}).superRefine((value, context) => {
+  if (value.clienteId && value.clienteSnapshot) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['clienteSnapshot'], message: 'Elige un cliente registrado o datos fiscales temporales, no ambos.' })
+  }
+  if (value.clienteSnapshot) {
+    const expectedLength = value.clienteSnapshot.tipoDocumento === 'DNI' ? 8 : 11
+    if (value.clienteSnapshot.numeroDocumento.length !== expectedLength) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['clienteSnapshot', 'numeroDocumento'], message: `El ${value.clienteSnapshot.tipoDocumento} debe tener ${expectedLength} dígitos.` })
+    }
+    if (value.tipoComprobante === TipoComprobante.FACTURA && value.clienteSnapshot.tipoDocumento !== 'RUC') {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['clienteSnapshot', 'tipoDocumento'], message: 'La factura requiere un RUC.' })
+    }
+  }
+  if (
+    (value.tipoComprobante === TipoComprobante.BOLETA || value.tipoComprobante === TipoComprobante.FACTURA) &&
+    !value.clienteId &&
+    !value.clienteSnapshot
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['clienteId'],
+      message: value.tipoComprobante === TipoComprobante.FACTURA
+        ? 'Selecciona un cliente o consulta un RUC para emitir factura.'
+        : 'Selecciona un cliente o consulta un DNI/RUC para emitir boleta.',
+    })
+  }
 })
 
 const cancelSaleSchema = z.object({

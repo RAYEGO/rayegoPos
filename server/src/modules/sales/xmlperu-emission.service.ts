@@ -122,23 +122,32 @@ export async function emitSaleToXmlPeru(saleId: string) {
 
     const tipoDocumento = sale.tipoComprobante === TipoComprobante.FACTURA ? '01' : '03'
     let cliente: { tipoDoc: string; numDoc: string; nombre: string; address?: { ubigeo: string; direccion: string; codigoPais: string } }
-    if (sale.cliente?.numeroDocumento && customerDocumentType(sale.cliente.tipoDocumento)) {
+    const snapshot = sale.clienteSnapshot && typeof sale.clienteSnapshot === 'object' && !Array.isArray(sale.clienteSnapshot)
+      ? sale.clienteSnapshot as { tipoDocumento?: string; numeroDocumento?: string; nombre?: string; direccion?: string | null }
+      : null
+    const customerType = sale.cliente?.tipoDocumento ?? snapshot?.tipoDocumento ?? null
+    const customerNumber = sale.cliente?.numeroDocumento ?? snapshot?.numeroDocumento ?? null
+    const customerName = sale.cliente
+      ? sale.cliente.razonSocial || sale.cliente.nombreCompleto || `${sale.cliente.nombres ?? ''} ${sale.cliente.apellidos ?? ''}`.trim()
+      : snapshot?.nombre
+    const customerAddress = sale.cliente?.direccion ?? snapshot?.direccion ?? null
+    if (customerNumber && customerDocumentType(customerType)) {
       cliente = {
-        tipoDoc: customerDocumentType(sale.cliente.tipoDocumento)!,
-        numDoc: sale.cliente.numeroDocumento.replace(/\D/g, ''),
-        nombre: sale.cliente.razonSocial || sale.cliente.nombreCompleto || `${sale.cliente.nombres ?? ''} ${sale.cliente.apellidos ?? ''}`.trim() || 'CLIENTE',
-        ...(sale.cliente.ubigeo && sale.cliente.direccion ? { address: { ubigeo: sale.cliente.ubigeo, direccion: sale.cliente.direccion, codigoPais: 'PE' } } : {}),
+        tipoDoc: customerDocumentType(customerType)!,
+        numDoc: customerNumber.replace(/\D/g, ''),
+        nombre: customerName || 'CLIENTE',
+        ...(sale.cliente?.ubigeo && customerAddress ? { address: { ubigeo: sale.cliente.ubigeo, direccion: customerAddress, codigoPais: 'PE' } } : {}),
       }
-    } else if (tipoDocumento === '03' && !sale.cliente) {
+    } else if (tipoDocumento === '03' && !sale.cliente && !snapshot) {
       cliente = { tipoDoc: '1', numDoc: '00000000', nombre: 'CLIENTES VARIOS' }
     } else {
       await saveFailure(saleId, 'CLIENTE_INCOMPLETO', tipoDocumento === '01'
-        ? 'Para emitir factura, selecciona un cliente registrado con RUC.'
-        : 'El cliente debe tener DNI o RUC para emitir este comprobante.')
+        ? 'Para emitir factura, selecciona un cliente con RUC vÃ¡lido o consulta sus datos fiscales.'
+        : 'Para emitir boleta, selecciona un cliente con DNI o RUC vÃ¡lido.')
       return
     }
     if (tipoDocumento === '01' && cliente.tipoDoc !== '6') {
-      await saveFailure(saleId, 'CLIENTE_INCOMPLETO', 'La factura requiere un cliente registrado con RUC.')
+      await saveFailure(saleId, 'CLIENTE_INCOMPLETO', 'La factura requiere un cliente con RUC vÃ¡lido.')
       return
     }
 
