@@ -416,7 +416,7 @@ export function ReceiptDialog({
             const latestNote = receipt.document.creditNotes.at(-1)
             return !latestNote || ['ERROR_VALIDACION', 'RECHAZADO'].includes(latestNote.estado) || (latestNote.estado === 'PENDIENTE_REVISION' && !latestNote.externalId)
           })() ? (
-            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
               <div className="flex items-start gap-2"><FileMinus2 className="mt-0.5 h-4 w-4 shrink-0" /><div><strong>Nota de crédito</strong><p className="mt-1">La nota documenta la devolución ante SUNAT. Registra también el reembolso y la recepción del producto en Cambiar productos; si cubre toda la venta, ambos registros se vinculan automáticamente.</p></div></div>
               {showCreditNoteForm ? <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(180px,0.8fr)_minmax(200px,1.2fr)_auto] sm:items-end">
                 <label className="grid gap-1 text-xs font-medium">Motivo<select className="h-10 rounded-md border bg-background px-3 text-sm" value={creditNoteReason} onChange={(event) => setCreditNoteReason(event.target.value as '01' | '06')}><option value="06">Devolución total</option><option value="01">Anulación de la operación</option></select></label>
