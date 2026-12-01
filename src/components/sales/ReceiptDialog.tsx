@@ -386,6 +386,13 @@ export function ReceiptDialog({
                 </div>
               )
             })()}
+            {receipt.document.tipoComprobante !== 'TICKET' &&
+            receipt.document.electronicMessage &&
+            !['ACEPTADO', 'ACEPTADO_CON_OBSERVACIONES'].includes(receipt.document.electronicStatus ?? '') ? (
+              <div role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                {receipt.document.electronicMessage}
+              </div>
+            ) : null}
             <ReceiptViewer receipt={receipt} />
           </div>
         ) : null}
