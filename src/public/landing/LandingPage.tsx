@@ -66,6 +66,18 @@ export function LandingPage() {
 
   return (
     <div className="space-y-16 sm:space-y-20">
+      {supportWhatsApp ? (
+        <a
+          href={`https://wa.me/${supportWhatsApp}?text=${encodeURIComponent('Hola, quisiera información sobre Rayego POS.')}`}
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Contactar a Rayego POS por WhatsApp"
+          className="fixed bottom-5 right-5 z-50 inline-flex min-h-12 items-center gap-2 rounded-full border border-emerald-700 bg-emerald-700 px-5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+        >
+          <MessageCircle aria-hidden className="h-5 w-5" />
+          WhatsApp
+        </a>
+      ) : null}
       <section className="relative isolate overflow-hidden rounded-3xl border bg-card shadow-softSm">
         <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
           <div className="absolute -left-24 -top-24 h-80 w-80 rounded-full bg-[rgba(26,75,110,0.12)] blur-3xl" />
@@ -216,17 +228,17 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section className="relative overflow-hidden rounded-3xl bg-primary p-6 text-primary-foreground shadow-softSm sm:p-10">
+      <section className="relative overflow-hidden rounded-3xl bg-primary p-6 text-primary-foreground shadow-softSm dark:border dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:p-10">
         <div aria-hidden className="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/10 blur-3xl" />
         <div aria-hidden className="pointer-events-none absolute -bottom-28 -left-24 h-96 w-96 rounded-full bg-white/10 blur-3xl" />
         <Reveal className="relative">
           <div className="flex flex-col items-start justify-between gap-6 md:flex-row md:items-center md:gap-8">
             <div className="max-w-xl space-y-2">
-              <h2 className="text-h2 text-primary-foreground">Lleva tu negocio a un solo lugar</h2>
-              <p className="text-body text-primary-foreground/80">Crea tu empresa, configura tu operación y empieza a gestionar ventas, productos y caja con Rayego POS.</p>
+              <h2 className="text-h2 text-primary-foreground dark:text-slate-100">Lleva tu negocio a un solo lugar</h2>
+              <p className="text-body text-primary-foreground/80 dark:text-slate-300">Crea tu empresa, configura tu operación y empieza a gestionar ventas, productos y caja con Rayego POS.</p>
             </div>
             <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-              <Button asChild size="lg" variant="outline" className="border-white/30 bg-white/10 text-white hover:bg-white/20">
+              <Button asChild size="lg" variant="outline" className="border-white/30 bg-white/10 text-white hover:bg-white/20 dark:border-white/20 dark:bg-white/5 dark:text-slate-100 dark:hover:bg-white/10">
                 <Link to={paths.login}>Iniciar sesión</Link>
               </Button>
             </div>

@@ -28,7 +28,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { AppLogo } from '@/components/brand/AppLogo'
 import { useAuth } from '@/hooks/useAuth'
 import {
   loginSchema,
@@ -140,15 +139,14 @@ export function LoginPage() {
   if (isSelectingBranch && availableBranches.length > 0) {
     return (
       <div className="mx-auto flex w-full max-w-[560px] flex-col gap-2">
-        <div className="flex min-h-0 flex-col rounded-3xl border border-border/60 bg-white/95 p-4 shadow-2xl shadow-primary/10 backdrop-blur sm:p-5 lg:p-6 [@media(max-height:820px)]:p-4 [@media(max-height:600px)]:p-3 [@media(max-height:450px)]:p-2">
-          <div className="mb-4 flex flex-col items-center sm:mb-5 [@media(max-height:820px)]:mb-3 [@media(max-height:600px)]:mb-2 [@media(max-height:450px)]:mb-1.5">
-            <div id="branch-logo-wrap" className="flex h-[220px] w-[220px] shrink-0 flex-col items-center justify-center overflow-hidden sm:h-[230px] sm:w-[230px] lg:h-[240px] lg:w-[240px]">
-              <AppLogo variant="auth" />
-            </div>
+        <div className="flex min-h-0 flex-col rounded-3xl border border-border bg-card p-4 text-card-foreground shadow-xl shadow-primary/10 sm:p-5 lg:p-6 [@media(max-height:820px)]:p-4 [@media(max-height:600px)]:p-3 [@media(max-height:450px)]:p-2">
+          <div className="mb-5 flex items-center justify-center gap-2.5 sm:mb-6 [@media(max-height:820px)]:mb-4 [@media(max-height:600px)]:mb-3">
+            <img src="/rayego-isotipo.png" alt="" className="h-9 w-9 rounded-lg bg-white p-1" />
+            <span className="text-base font-semibold text-foreground">Rayego <span className="text-emerald-600 dark:text-emerald-400">POS</span></span>
           </div>
 
           <div className="space-y-1.5 text-center sm:space-y-2 [@media(max-height:600px)]:space-y-0.5 [@media(max-height:450px)]:space-y-0">
-            <h1 className="text-xl font-extrabold tracking-tight text-foreground sm:text-2xl lg:text-3xl [@media(max-height:600px)]:text-lg [@media(max-height:450px)]:text-base">
+            <h1 className="text-xl font-extrabold tracking-tight text-foreground sm:text-2xl [@media(max-height:600px)]:text-lg [@media(max-height:450px)]:text-base">
               Selecciona tu sucursal
             </h1>
             <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm [@media(max-height:600px)]:text-[11px] [@media(max-height:500px)]:hidden">
@@ -164,7 +162,7 @@ export function LoginPage() {
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => void handleBranchSelect(branch.id)}
-                className="group flex w-full items-center gap-3 rounded-2xl border border-border bg-background/60 p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-primary/5 hover:shadow-md disabled:opacity-60 disabled:hover:translate-y-0 disabled:hover:shadow-none sm:p-4 [@media(max-height:780px)]:p-3 [@media(max-height:600px)]:p-2 [@media(max-height:450px)]:p-1.5"
+                className="group flex w-full items-center gap-3 rounded-2xl border border-border bg-background p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-primary/5 hover:shadow-md disabled:cursor-wait disabled:opacity-80 disabled:hover:translate-y-0 disabled:hover:shadow-none dark:bg-slate-800/70 dark:hover:bg-slate-800 sm:p-4 [@media(max-height:780px)]:p-3 [@media(max-height:600px)]:p-2 [@media(max-height:450px)]:p-1.5"
               >
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary transition-colors group-hover:bg-primary/15 sm:h-11 sm:w-11 [@media(max-height:600px)]:h-8 [@media(max-height:600px)]:w-8 [@media(max-height:450px)]:h-7 [@media(max-height:450px)]:w-7">
                   <Store className="h-5 w-5 sm:h-6 sm:w-6 [@media(max-height:600px)]:h-4 [@media(max-height:600px)]:w-4" />
@@ -211,9 +209,6 @@ export function LoginPage() {
           </div>
         </div>
 
-        <p className="pt-1 text-center text-[11px] text-muted-foreground/80 sm:text-[12px] [@media(max-height:600px)]:pt-0.5 [@media(max-height:600px)]:text-[10px] [@media(max-height:500px)]:hidden">
-          Rayego POS &copy; 2026. Todos los derechos reservados.
-        </p>
       </div>
     )
   }
@@ -476,17 +471,16 @@ export function LoginPage() {
       <TooltipProvider delayDuration={100}>
         <div className="mx-auto flex w-full max-w-[460px] flex-col gap-2">
           <div id="login-card" className="flex min-h-0 flex-col">
-            <div id="login-logo-block" className="mb-3 flex flex-col items-start">
-              <div id="login-logo-wrap" className="flex shrink-0 items-center justify-start overflow-hidden">
-                <img src="/rayego-logo.png" alt="Rayego POS" className="h-auto max-h-[86px] w-full max-w-[370px] object-contain object-left" />
-              </div>
+            <div className="mb-5 flex items-center gap-2 lg:hidden">
+              <img src="/rayego-isotipo.png" alt="" className="h-8 w-8 rounded-lg bg-white p-1" />
+              <span className="text-sm font-semibold text-foreground">Rayego <span className="text-emerald-600 dark:text-emerald-400">POS</span></span>
             </div>
 
             <div className="space-y-1 text-left sm:space-y-1.5">
               <h1 id="login-title" className="font-extrabold tracking-tight text-foreground">
-                Bienvenido de nuevo
+                Iniciar sesión
               </h1>
-              <p id="login-desc" className="leading-relaxed text-muted-foreground">Inicia sesi&oacute;n para acceder a tu negocio.</p>
+              <p id="login-desc" className="leading-relaxed text-muted-foreground">Accede a tu espacio de trabajo.</p>
             </div>
 
             <div id="login-form-block" className="space-y-3.5 sm:space-y-4">

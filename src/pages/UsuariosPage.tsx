@@ -1607,7 +1607,7 @@ function RolesMatrixSection({
         badgeClass: 'bg-[#F59E0B]/15 text-[#B45309]',
       },
     }
-    return base[suffix] ?? { label: suffix, key: 'manage', badgeClass: 'bg-slate-100 text-slate-700' }
+    return base[suffix] ?? { label: suffix, key: 'manage', badgeClass: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' }
   }
 
   const suffixFromPermissionKey = (key: string): string => {
@@ -1976,7 +1976,7 @@ function RolesMatrixSection({
                     permsInModule.length > 0 && moduleSelectedCount === permsInModule.length
                   const visual =
                     moduleVisual[moduleLabel] ??
-                    ({ icon: FileText, description: 'Módulo configurable del sistema.', accent: 'bg-slate-100 text-slate-700' } as const)
+                    ({ icon: FileText, description: 'Módulo configurable del sistema.', accent: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' } as const)
                   const Icon = visual.icon
                   return (
                     <Card

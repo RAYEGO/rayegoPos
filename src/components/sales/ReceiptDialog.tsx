@@ -59,7 +59,7 @@ function getElectronicStatusSummary(status?: string | null) {
   if (status?.startsWith('PENDIENTE') || status?.includes('PENDIENTE')) return { label: 'Pendiente de envío', className: 'border-amber-200 bg-amber-50 text-amber-900', Icon: Clock3 }
   if (status === 'RECHAZADO' || status?.startsWith('ERROR')) return { label: 'Requiere revisión', className: 'border-red-200 bg-red-50 text-red-800', Icon: CircleAlert }
   if (!status) return null
-  return { label: 'En revisión', className: 'border-slate-200 bg-slate-50 text-slate-700', Icon: Clock3 }
+  return { label: 'En revisión', className: 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200', Icon: Clock3 }
 }
 
 function getApiErrorMessage(error: unknown) {

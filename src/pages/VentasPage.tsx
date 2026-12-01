@@ -9,7 +9,6 @@ import {
   Ban,
   Banknote,
   Building2,
-  ChevronDown,
   CreditCard,
   FileText,
   FileMinus2,
@@ -694,7 +693,6 @@ export function VentasPage() {
     promise: Promise<'active' | 'missing' | 'error'>
   } | null>(null)
   const [showSaleObservaciones, setShowSaleObservaciones] = useState(false)
-  const [isSaleDetailsExpanded, setIsSaleDetailsExpanded] = useState(false)
   const [expandedCartDiscounts, setExpandedCartDiscounts] = useState<Record<string, boolean>>({})
   const [cartPulseNonce, setCartPulseNonce] = useState(0)
   const [isCartJustAdded, setIsCartJustAdded] = useState(false)
@@ -1463,7 +1461,6 @@ export function VentasPage() {
     setExpandedPaymentNotes(savedPaymentNotes)
 
     setIsCartPanelOpen(true)
-    setIsSaleDetailsExpanded(false)
     setExpandedCartDiscounts({})
   }
 
@@ -1635,7 +1632,6 @@ export function VentasPage() {
       }
       setCartItems([])
       setIsCartPanelOpen(false)
-      setIsSaleDetailsExpanded(false)
       setExpandedCartDiscounts({})
       checkoutForm.reset(defaultCheckoutFormValues)
       await loadDashboard()
@@ -2661,8 +2657,7 @@ export function VentasPage() {
                 </Card>
 
                 <Card className="p-3 sm:p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
+                  <div className="min-w-0">
                       <p className="font-medium text-foreground">Datos de venta</p>
                       <p className="truncate text-xs text-muted-foreground">
                         {selectedCustomer?.name ??
@@ -2675,25 +2670,8 @@ export function VentasPage() {
                             : 'Ticket'}
                         {watchedSaleObservaciones.trim() ? ' · Con observaciones' : ''}
                       </p>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-8 shrink-0 gap-1 px-2 text-xs"
-                      aria-expanded={isSaleDetailsExpanded}
-                      onClick={() => setIsSaleDetailsExpanded((current) => !current)}
-                    >
-                      {isSaleDetailsExpanded ? 'Ocultar' : 'Editar'}
-                      <ChevronDown
-                        className={`h-4 w-4 transition-transform ${
-                          isSaleDetailsExpanded ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </Button>
                   </div>
 
-                  {isSaleDetailsExpanded ? (
                     <div className="mt-3 space-y-3 border-t pt-3">
                       {!showSaleObservaciones && !watchedSaleObservaciones ? (
                         <div className="flex justify-end">
@@ -3104,7 +3082,6 @@ export function VentasPage() {
                     ) : null}
                       </div>
                     </div>
-                  ) : null}
                 </Card>
 
                 <Card className="p-3 sm:p-4">
@@ -3148,11 +3125,10 @@ export function VentasPage() {
                       const hasNoteField = expandedPaymentNotes[index] || Boolean(watchedPayments[index]?.observaciones)
                       const hasPaymentMethod = Boolean(selectedPaymentMethods[index])
                       const amountInputId = `sale-payment-amount-${field.id}`
-                      const referenceInputId = `sale-payment-reference-${field.id}`
                       return (
                         <div
                           key={field.id}
-                          className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_auto]"
+                          className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 rounded-xl border p-3 sm:grid-cols-[minmax(0,1fr)_auto]"
                         >
                           <fieldset className="col-span-full min-w-0">
                             <legend className="mb-2 text-sm font-medium">
@@ -3211,28 +3187,7 @@ export function VentasPage() {
                             />
                           </div>
 
-                          <div className="col-span-full space-y-1.5 sm:col-span-1">
-                            <Label htmlFor={referenceInputId}>
-                              Referencia
-                              <span className="ml-1 text-xs font-normal text-muted-foreground">
-                                (opcional)
-                              </span>
-                            </Label>
-                            <Input
-                              id={referenceInputId}
-                              {...checkoutForm.register(`payments.${index}.referenciaExterna`)}
-                              placeholder="Código de operación, voucher, N° externo..."
-                              className="h-9"
-                            />
-                            <FieldError
-                              message={
-                                checkoutForm.formState.errors.payments?.[index]?.referenciaExterna
-                                  ?.message
-                              }
-                            />
-                          </div>
-
-                          <div className="col-start-2 row-start-2 flex items-end justify-end sm:col-start-3">
+                          <div className="flex items-end justify-end">
                             <Button
                               type="button"
                               variant="ghost"

@@ -3494,7 +3494,7 @@ export function ComprasPage() {
                               return (
                                 <div
                                   key={lote.id}
-                                  className="rounded-xl border p-3 space-y-3 bg-white"
+                                  className="rounded-xl border p-3 space-y-3 bg-card text-card-foreground"
                                 >
                                   <div className="flex items-center justify-between">
                                     <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">

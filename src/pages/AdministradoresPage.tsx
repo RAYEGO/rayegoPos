@@ -503,9 +503,9 @@ export function AdministradoresPage() {
                     )}
                   </div>
                 ) : (
-                  <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
-                    <Shield className="mt-0.5 h-4 w-4 text-slate-500" />
-                    <p className="text-xs text-slate-700">
+                  <div className="flex items-start gap-2 rounded-lg border border-border bg-muted/60 p-3">
+                    <Shield className="mt-0.5 h-4 w-4 text-muted-foreground" />
+                    <p className="text-xs text-foreground">
                       Selecciona una empresa para ver sus sucursales disponibles.
                     </p>
                   </div>
