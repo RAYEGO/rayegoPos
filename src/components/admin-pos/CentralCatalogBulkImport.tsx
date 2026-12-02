@@ -101,7 +101,7 @@ export function CentralCatalogBulkImport({ accessToken, onImported }: { accessTo
                 <TableHeader><TableRow><TableHead>Fila Excel</TableHead><TableHead>Producto</TableHead><TableHead>Código asignado</TableHead><TableHead>Resultado</TableHead><TableHead>Detalle</TableHead></TableRow></TableHeader>
                 <TableBody>{visibleRows.map((row) => <TableRow key={row.row}>
                   <TableCell className="tabular-nums">{row.row}</TableCell>
-                  <TableCell className="min-w-48 font-medium">{row.nombre}{row.concentracion ? <span className="block text-xs text-muted-foreground">{row.concentracion}</span> : null}</TableCell>
+                  <TableCell className="min-w-48 font-medium">{row.nombre}{row.concentracion ? <span className="block text-xs text-muted-foreground">{row.concentracion}</span> : null}{row.laboratorio ? <span className="block text-xs text-muted-foreground">Laboratorio: {row.laboratorio}</span> : null}</TableCell>
                   <TableCell className="font-mono text-xs">{row.codigo || '—'}</TableCell>
                   <TableCell><Badge variant={row.status === 'error' ? 'destructive' : row.status === 'skip' ? 'outline' : applied ? 'success' : 'default'}>{row.status === 'error' ? 'Error' : row.status === 'skip' ? 'Omitido' : applied ? 'Agregado' : 'Nuevo'}</Badge></TableCell>
                   <TableCell className="min-w-56 text-sm text-muted-foreground">{applied && row.status === 'create' ? 'Guardado correctamente.' : row.message}</TableCell>

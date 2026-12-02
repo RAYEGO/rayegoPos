@@ -220,6 +220,7 @@ export type CentralCatalogBulkPreviewRow = {
   row: number
   nombre: string
   concentracion: string
+  laboratorio: string
   codigo: string
   status: 'create' | 'skip' | 'error'
   message: string

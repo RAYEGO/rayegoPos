@@ -126,24 +126,27 @@ type CentralCatalogImportPreviewRow = {
   row: number
   nombre: string
   concentracion: string
+  laboratorio: string
   codigo: string
   status: 'create' | 'skip' | 'error'
   message: string
 }
 
-function catalogIdentity(nombre: string, concentracion: string) {
-  return `${nombre} ${concentracion}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+function catalogIdentity(nombre: string, concentracion: string, laboratorio: string | null | undefined) {
+  return [nombre, concentracion, laboratorio ?? '']
+    .map((part) => part.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase())
+    .join('|')
 }
 
-function previewCatalogImport(products: CentralCatalogImportProduct[], existing: Array<{ codigo: string; nombre: string; concentracion: string | null; codigoBarras: string | null }>) {
+function previewCatalogImport(products: CentralCatalogImportProduct[], existing: Array<{ codigo: string; nombre: string; concentracion: string | null; laboratorio: string | null; codigoBarras: string | null }>) {
   const existingCodes = new Set(existing.map((item) => item.codigo.toUpperCase()))
-  const existingIdentities = new Set(existing.map((item) => catalogIdentity(item.nombre, item.concentracion ?? '')))
+  const existingIdentities = new Set(existing.map((item) => catalogIdentity(item.nombre, item.concentracion ?? '', item.laboratorio)))
   const existingBarcodes = new Map(existing.filter((item) => item.codigoBarras).map((item) => [item.codigoBarras!, item]))
   const seenIdentities = new Set<string>()
   const seenBarcodes = new Set<string>()
   const rows: CentralCatalogImportPreviewRow[] = products.map((input) => {
-    const row: CentralCatalogImportPreviewRow = { row: input.row, nombre: input.nombre, concentracion: input.concentracion, codigo: '', status: 'create', message: 'Listo para agregar.' }
-    const identity = catalogIdentity(input.nombre, input.concentracion)
+    const row: CentralCatalogImportPreviewRow = { row: input.row, nombre: input.nombre, concentracion: input.concentracion, laboratorio: input.laboratorio, codigo: '', status: 'create', message: 'Listo para agregar.' }
+    const identity = catalogIdentity(input.nombre, input.concentracion, input.laboratorio)
     const barcode = input.codigoBarras.trim()
     const fail = (message: string) => { row.status = 'error'; row.message = message }
     if (seenIdentities.has(identity)) fail('El producto está repetido dentro del archivo.')
@@ -181,7 +184,7 @@ export async function previewCentralCatalogImport(products: CentralCatalogImport
     try { normalizeCatalogProduct({ ...product, codigo: 'PREV-' + product.row }) }
     catch (cause) { validationByRow.set(product.row, cause instanceof Error ? cause.message : 'Fila inválida') }
   }
-  const existing = await prisma.catalogoProducto.findMany({ select: { codigo: true, nombre: true, concentracion: true, codigoBarras: true } })
+  const existing = await prisma.catalogoProducto.findMany({ select: { codigo: true, nombre: true, concentracion: true, laboratorio: true, codigoBarras: true } })
   const preview = previewCatalogImport(parsed.data.products, existing)
   for (const row of preview.rows) {
     const message = validationByRow.get(row.row)
@@ -198,7 +201,7 @@ export async function importCentralCatalogBatch(products: CentralCatalogImportPr
   const parsed = centralCatalogImportSchema.safeParse({ products })
   if (!parsed.success) throw Object.assign(new Error('El archivo contiene filas inválidas. Vuelve a descargar la plantilla y corrige sus datos.'), { statusCode: 400 })
   return prisma.$transaction(async (tx) => {
-    const existing = await tx.catalogoProducto.findMany({ select: { codigo: true, nombre: true, concentracion: true, codigoBarras: true } })
+    const existing = await tx.catalogoProducto.findMany({ select: { codigo: true, nombre: true, concentracion: true, laboratorio: true, codigoBarras: true } })
     const preview = previewCatalogImport(parsed.data.products, existing)
     for (const product of parsed.data.products) {
       try { normalizeCatalogProduct({ ...product, codigo: 'PREV-' + product.row }) }
