@@ -4305,4 +4305,3 @@ export function ProductosPage() {
     </div>
   )
 }
-
