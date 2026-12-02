@@ -302,7 +302,7 @@ function resolveAvailableBranches(user: NonNullable<AuthenticatedUser>): AuthBra
   }
 
   if (isCompanyAdministrator) {
-    return (user.empresa?.sucursales ?? [])
+    const companyBranches = (user.empresa?.sucursales ?? [])
       .filter((branch: any) => branch.empresaId === userCompanyId && branch.activo && branch.deletedAt == null)
       .map((branch: any) => ({
         id: branch.id,
@@ -312,6 +312,27 @@ function resolveAvailableBranches(user: NonNullable<AuthenticatedUser>): AuthBra
         companyName: branch.empresa?.razonSocial ?? user.empresa?.razonSocial ?? 'Empresa',
       }))
       .sort((a: AuthBranch, b: AuthBranch) => a.name.localeCompare(b.name) || a.code.localeCompare(b.code))
+
+    if (companyBranches.length > 0) return companyBranches
+
+    // Keep company administrators operable if the company branch relation is
+    // missing from a legacy/stale query result but their direct branch is valid.
+    if (
+      user.sucursal &&
+      user.sucursal.empresaId === userCompanyId &&
+      user.sucursal.activo &&
+      user.sucursal.deletedAt === null
+    ) {
+      return [{
+        id: user.sucursal.id,
+        code: user.sucursal.codigo,
+        name: user.sucursal.nombre,
+        companyId: user.sucursal.empresaId,
+        companyName: user.sucursal.empresa?.razonSocial ?? user.empresa?.razonSocial ?? 'Empresa',
+      }]
+    }
+
+    return uniqueMemberships.filter((branch) => branch.companyId === userCompanyId)
   }
 
   if (uniqueMemberships.length > 0) {
