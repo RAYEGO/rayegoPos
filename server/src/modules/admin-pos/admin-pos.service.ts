@@ -1187,8 +1187,21 @@ export async function listEmpresas(request: FastifyRequest): Promise<EmpresaList
       },
       _count: {
         select: {
-          sucursales: true,
-          usuarios: true,
+          sucursales: { where: { activo: true, deletedAt: null } },
+          usuarios: {
+            where: {
+              activo: true,
+              deletedAt: null,
+              archivedAt: null,
+              usuariosRoles: {
+                none: {
+                  activo: true,
+                  deletedAt: null,
+                  rol: { codigo: 'ADMIN_POS' },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -1206,7 +1219,9 @@ export async function listEmpresas(request: FastifyRequest): Promise<EmpresaList
         activo: true,
         deletedAt: null,
         usuario: {
+          activo: true,
           deletedAt: null,
+          archivedAt: null,
           empresaId: { in: empresaIds },
         },
       },
@@ -1268,8 +1283,21 @@ export async function getEmpresaDetail(
       },
       _count: {
         select: {
-          sucursales: true,
-          usuarios: true,
+          sucursales: { where: { activo: true, deletedAt: null } },
+          usuarios: {
+            where: {
+              activo: true,
+              deletedAt: null,
+              archivedAt: null,
+              usuariosRoles: {
+                none: {
+                  activo: true,
+                  deletedAt: null,
+                  rol: { codigo: 'ADMIN_POS' },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -1287,7 +1315,12 @@ export async function getEmpresaDetail(
             rolId: { in: companyAdminRoleIds },
             activo: true,
             deletedAt: null,
-            usuario: { empresaId, deletedAt: null },
+            usuario: {
+              empresaId,
+              activo: true,
+              deletedAt: null,
+              archivedAt: null,
+            },
           },
           select: { id: true },
         }),
@@ -1392,8 +1425,21 @@ export async function createEmpresa(
       },
       _count: {
         select: {
-          sucursales: true,
-          usuarios: true,
+          sucursales: { where: { activo: true, deletedAt: null } },
+          usuarios: {
+            where: {
+              activo: true,
+              deletedAt: null,
+              archivedAt: null,
+              usuariosRoles: {
+                none: {
+                  activo: true,
+                  deletedAt: null,
+                  rol: { codigo: 'ADMIN_POS' },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -1729,8 +1775,21 @@ export async function updateEmpresa(
       },
       _count: {
         select: {
-          sucursales: true,
-          usuarios: true,
+          sucursales: { where: { activo: true, deletedAt: null } },
+          usuarios: {
+            where: {
+              activo: true,
+              deletedAt: null,
+              archivedAt: null,
+              usuariosRoles: {
+                none: {
+                  activo: true,
+                  deletedAt: null,
+                  rol: { codigo: 'ADMIN_POS' },
+                },
+              },
+            },
+          },
         },
       },
     },
@@ -1874,8 +1933,21 @@ export async function updateEmpresa(
       },
       _count: {
         select: {
-          sucursales: true,
-          usuarios: true,
+          sucursales: { where: { activo: true, deletedAt: null } },
+          usuarios: {
+            where: {
+              activo: true,
+              deletedAt: null,
+              archivedAt: null,
+              usuariosRoles: {
+                none: {
+                  activo: true,
+                  deletedAt: null,
+                  rol: { codigo: 'ADMIN_POS' },
+                },
+              },
+            },
+          },
         },
       },
     },
