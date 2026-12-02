@@ -1,25 +1,41 @@
 export type AuthRole =
   | 'ADMIN_POS'
   | 'ADMIN_EMPRESA'
+  | 'ADMIN_BOTICA'
+  | 'SUPERVISOR_BOTICA'
+  | 'CAJERO_BOTICA'
+  | 'ALMACEN_BOTICA'
+  | 'ADMIN_SERVICIO_TECNICO'
+  | 'SUPERVISOR_ST'
+  | 'CAJERO_ST'
+  | 'TECNICO_ST'
   | 'ADMIN'
   | 'SUPERVISOR'
   | 'CAJERO'
   | 'ALMACEN'
   | 'TECNICO'
 
-export type UserStatus = 'ACTIVO' | 'BLOQUEADO' | 'INVITADO'
+export type UserStatus = 'ACTIVO' | 'INACTIVO' | 'ARCHIVADO' | 'INVITADO'
 
 export type AuthPermission =
   | '*'
   | 'dashboard.read'
   | 'ventas.read'
+  | 'ventas.manage'
   | 'productos.read'
   | 'productos.manage'
   | 'compras.read'
+  | 'compras.manage'
   | 'inventario.read'
+  | 'inventario.manage'
   | 'clientes.read'
+  | 'clientes.manage'
   | 'proveedores.read'
+  | 'proveedores.manage'
   | 'caja.read'
+  | 'caja.manage'
+  | 'caja.cierre.manage'
+  | 'caja.turnos.supervisar'
   | 'usuarios.read'
   | 'usuarios.manage'
   | 'sesiones.read'
@@ -35,6 +51,7 @@ export type AuthPermission =
   | 'ordenesServicio.read'
   | 'ordenesServicio.write'
   | 'ordenesServicio.cambioEstado'
+  | 'ordenesServicio.aprobar'
   | 'tecnicos.read'
   | 'tecnicos.write'
   | 'equiposCliente.read'
@@ -42,12 +59,17 @@ export type AuthPermission =
   | 'presupuestosOrdenServicio.write'
   | 'pagosOrdenServicio.write'
   | 'consumoInventarioRT.write'
+  | 'inventarioServicio.write'
+  | 'reportesServicioTecnico.read'
   | 'garantiasOrdenServicio.read'
+  | 'garantiasOrdenServicio.write'
 
 export type AuthUser = {
   id: string
   email: string
   fullName: string
+  givenNames?: string
+  firstSurname?: string
   roleName: string
   companyId: string
   companyName: string

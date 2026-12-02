@@ -5,6 +5,7 @@ import {
   Building2,
   ChartNoAxesCombined,
   ClipboardList,
+  Coins,
   House,
   Layers,
   Package,
@@ -35,6 +36,9 @@ import { ReportesPage } from '@/pages/ReportesPage'
 import { UsuariosPage } from '@/pages/UsuariosPage'
 import { VentasPage } from '@/pages/VentasPage'
 import { TiposEmpresaPage } from '@/pages/TiposEmpresaPage'
+import { ReportesPlataformaPage } from '@/pages/ReportesPlataformaPage'
+import { CreditosFirmaPage } from '@/pages/CreditosFirmaPage'
+import { CatalogoProductosPage } from '@/pages/CatalogoProductosPage'
 import { OrdenesServicioPage } from '@/pages/OrdenesServicioPage'
 import { TecnicosPage } from '@/pages/TecnicosPage'
 import { RegisterPage } from '@/public/register/RegisterPage'
@@ -95,12 +99,12 @@ export const privateRoutes: AppRouteDefinition[] = [
     path: paths.ordenesServicio,
     component: OrdenesServicioPage,
     navLabel: 'Servicio Técnico',
-    navIcon: ClipboardList,
+    navIcon: Wrench,
     navSection: 'Operaciones',
     access: {
       requiresAuth: true,
       allowedPermissions: ['ordenesServicio.read'],
-      moduleCode: 'ordenesServicio',
+      moduleCode: 'servicioTecnico',
     },
   },
   {
@@ -130,9 +134,6 @@ export const privateRoutes: AppRouteDefinition[] = [
   {
     path: paths.tecnicos,
     component: TecnicosPage,
-    navLabel: 'Técnicos',
-    navIcon: Wrench,
-    navSection: 'Operaciones',
     access: {
       requiresAuth: true,
       allowedPermissions: ['tecnicos.read'],
@@ -160,7 +161,6 @@ export const privateRoutes: AppRouteDefinition[] = [
     access: {
       requiresAuth: true,
       allowedPermissions: ['reportes.read'],
-      allowedRoles: ['ADMIN_POS', 'ADMIN', 'ADMIN_EMPRESA', 'SUPERVISOR'],
       moduleCode: 'reportes',
     },
   },
@@ -173,7 +173,6 @@ export const privateRoutes: AppRouteDefinition[] = [
     access: {
       requiresAuth: true,
       allowedPermissions: ['configuracion.read'],
-      allowedRoles: ['ADMIN_POS', 'ADMIN', 'ADMIN_EMPRESA'],
       moduleCode: 'configuracion',
     },
   },
@@ -237,7 +236,6 @@ export const privateRoutes: AppRouteDefinition[] = [
     access: {
       requiresAuth: true,
       allowedPermissions: ['usuarios.read', 'sesiones.read', 'auditoria.read'],
-      allowedRoles: ['ADMIN_POS', 'ADMIN', 'ADMIN_EMPRESA', 'SUPERVISOR'],
       moduleCode: 'usuarios',
     },
   },
@@ -279,6 +277,37 @@ export const privateRoutes: AppRouteDefinition[] = [
       allowedPermissions: ['tipos_empresa.manage'],
       allowedRoles: ['ADMIN_POS'],
       moduleCode: 'tipos_empresa',
+    },
+  },
+  {
+    path: paths.reportesPlataforma,
+    component: ReportesPlataformaPage,
+    navIcon: ChartNoAxesCombined,
+    navSection: 'Administración POS',
+    access: {
+      requiresAuth: true,
+      allowedPermissions: ['empresas.read'],
+      allowedRoles: ['ADMIN_POS'],
+    },
+  },
+  {
+    path: paths.creditosFirma,
+    component: CreditosFirmaPage,
+    navLabel: 'Créditos de firma',
+    navIcon: Coins,
+    navSection: 'Administración POS',
+    access: { requiresAuth: true, allowedRoles: ['ADMIN_POS'], allowedPermissions: ['empresas.read'] },
+  },
+  {
+    path: paths.catalogoProductos,
+    component: CatalogoProductosPage,
+    navLabel: 'Catálogo de productos',
+    navIcon: Package,
+    navSection: 'Operaciones',
+    access: {
+      requiresAuth: true,
+      allowedRoles: ['ADMIN_POS', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN'],
+      allowedPermissions: ['empresas.read', 'productos.read'],
     },
   },
   {

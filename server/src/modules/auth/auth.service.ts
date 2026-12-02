@@ -2,6 +2,7 @@ import { compare, hash } from 'bcryptjs'
 import { AccionAuditoria, Prisma } from '@prisma/client'
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
+import { getAuthContext } from '../../lib/auth.js'
 import {
   getPermissionsForRoles,
   getRoleLabel,
@@ -170,6 +171,8 @@ async function findUserByIdentifier(identifier: string): Promise<AuthenticatedUs
             id: true,
             razonSocial: true,
             tipoEmpresaId: true,
+            esDemo: true,
+            demoUsuarioActivoId: true,
             tipoEmpresa: {
               select: {
                 id: true,
@@ -413,6 +416,8 @@ function buildSessionFromUser(
       id: user.id,
       email: user.email ?? user.username,
       fullName: `${user.nombres} ${user.apellidos}`.trim(),
+      givenNames: user.nombres.trim(),
+      firstSurname: user.apellidos.trim().split(/\s+/)[0] ?? '',
       roleName: getRoleLabel(primaryRole),
       companyId,
       companyName,
@@ -508,6 +513,13 @@ export async function login(
   if (!isPasswordValid) {
     return reply.code(401).send({
       message: 'Credenciales inválidas. Verifica tu correo y contraseña.',
+    })
+  }
+
+  if (user.empresa?.esDemo && user.empresa.demoUsuarioActivoId !== user.id) {
+    return reply.code(403).send({
+      message: 'El acceso a esta demo está asignado a otra cuenta o fue finalizado. Comunícate con Admin POS.',
+      code: 'DEMO_ACCESS_ENDED',
     })
   }
 
@@ -641,6 +653,8 @@ export async function getCurrentSession(request: FastifyRequest, reply: FastifyR
           id: true,
           razonSocial: true,
           tipoEmpresaId: true,
+          esDemo: true,
+          demoUsuarioActivoId: true,
           tipoEmpresa: {
             select: {
               id: true,
@@ -742,6 +756,14 @@ export async function getCurrentSession(request: FastifyRequest, reply: FastifyR
     })
   }
 
+  if ((user as NonNullable<AuthenticatedUser>).empresa?.esDemo &&
+      (user as NonNullable<AuthenticatedUser>).empresa?.demoUsuarioActivoId !== user.id) {
+    return reply.code(401).send({
+      message: 'El acceso a esta demo terminó. Comunícate con Admin POS para habilitarlo nuevamente.',
+      code: 'DEMO_ACCESS_ENDED',
+    })
+  }
+
   const isPlatformAdmin = hasPlatformAdminRole(user as NonNullable<AuthenticatedUser>)
   const activeBranchId = decoded.branchId ?? null
 
@@ -760,6 +782,52 @@ export async function getCurrentSession(request: FastifyRequest, reply: FastifyR
   }
 
   return reply.send(buildSessionFromUser(user as NonNullable<AuthenticatedUser>, selectedBranch, token, token))
+}
+
+export async function getMyAccount(request: FastifyRequest) {
+  const { userId } = await getAuthContext(request)
+  const user = await prisma.usuario.findFirst({
+    where: { id: userId, activo: true, deletedAt: null },
+    select: { id: true, nombres: true, apellidos: true, email: true, telefono: true, username: true },
+  })
+  if (!user) throw Object.assign(new Error('No se encontró la cuenta.'), { statusCode: 404 })
+  return { id: user.id, firstName: user.nombres, lastName: user.apellidos, email: user.email ?? '', phone: user.telefono ?? '', username: user.username }
+}
+
+export async function updateMyAccount(
+  payload: { firstName: string; lastName: string; email: string; phone: string; currentPassword?: string; newPassword?: string },
+  request: FastifyRequest,
+) {
+  const { userId } = await getAuthContext(request)
+  const user = await prisma.usuario.findFirst({
+    where: { id: userId, activo: true, deletedAt: null },
+    select: { id: true, email: true, passwordHash: true },
+  })
+  if (!user) throw Object.assign(new Error('No se encontró la cuenta.'), { statusCode: 404 })
+
+  const email = payload.email.trim().toLowerCase()
+  const duplicate = await prisma.usuario.findFirst({
+    where: { email, id: { not: userId }, deletedAt: null }, select: { id: true },
+  })
+  if (duplicate) throw Object.assign(new Error('Ese correo ya está asociado a otra cuenta.'), { statusCode: 409 })
+
+  const changingPassword = Boolean(payload.newPassword)
+  if (changingPassword) {
+    if (!payload.currentPassword || !(await compare(payload.currentPassword, user.passwordHash))) {
+      throw Object.assign(new Error('La contraseña actual no es correcta.'), { statusCode: 400 })
+    }
+  }
+
+  await prisma.usuario.update({
+    where: { id: userId },
+    data: {
+      nombres: payload.firstName.trim(), apellidos: payload.lastName.trim(),
+      email, telefono: payload.phone.trim() || null,
+      ...(changingPassword ? { passwordHash: await hash(payload.newPassword!, 12) } : {}),
+    },
+  })
+  await writeAuditEntry(userId, AccionAuditoria.UPDATE, request, { source: 'auth.update-my-account', passwordChanged: changingPassword })
+  return getMyAccount(request)
 }
 
 export async function logout(request: FastifyRequest, reply: FastifyReply) {

@@ -10,6 +10,14 @@ import { formatCurrency, formatQuantity as formatQty } from '@/lib/utils'
 
 type Variant = 'external' | 'internal-preview'
 
+const DOCUMENT_LABELS: Record<string, string> = {
+  DNI: 'DNI',
+  RUC: 'RUC',
+  CE: 'CE',
+  PASAPORTE: 'PAS.',
+  OTRO: 'DOC',
+}
+
 type Props = {
   order: PurchaseOrderDetail
   variant?: Variant
@@ -301,10 +309,18 @@ export function PurchaseOrderDocument({ order, variant = 'external' }: Props) {
                 </div>
                 <div style={{ fontSize: 13, fontWeight: 700, color: '#0f172a', lineHeight: 1.2, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
                   {order.supplier.razonSocial}
+                  {order.supplierOrigin === 'OCASIONAL' ? (
+                    <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 600, color: '#64748b' }}>
+                      (proveedor ocasional)
+                    </span>
+                  ) : null}
                 </div>
-                <div style={{ fontSize: 10.5, color: '#334155', marginTop: 3, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
-                  RUC {order.supplier.numeroDocumento}
-                </div>
+                {order.supplier.numeroDocumento ? (
+                  <div style={{ fontSize: 10.5, color: '#334155', marginTop: 3, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+                    {DOCUMENT_LABELS[order.supplier.tipoDocumento ?? 'RUC'] ?? 'DOC'}{' '}
+                    {order.supplier.numeroDocumento}
+                  </div>
+                ) : null}
               </td>
               {isInternal ? (
                 <td data-order-internal-only style={{ width: '38%', verticalAlign: 'top', textAlign: 'right' }}>
@@ -506,7 +522,9 @@ export function PurchaseOrderDocument({ order, variant = 'external' }: Props) {
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                {Number.isFinite(row.taxRate) ? `${row.taxRate.toFixed(0)}%` : '0%'}
+                {row.afectacionIgv === 'GRAVADO' && Number.isFinite(row.taxRate)
+                  ? `${row.taxRate.toFixed(0)}%`
+                  : '0%'}
               </td>
               <td
                 className="po-col-total"

@@ -1,6 +1,7 @@
 import { apiRequest } from '@/services/apiClient'
 import type {
   CompanyProfile,
+  CompanyPlanUsage,
   DeleteCompanyLogoResponse,
   UpdateCompanyProfilePayload,
   UploadCompanyLogoPayload,
@@ -8,6 +9,10 @@ import type {
 } from '@/types/company'
 
 export const companyService = {
+  getPlanUsage(accessToken: string) {
+    return apiRequest<CompanyPlanUsage>('/api/settings/company/plan-usage', { accessToken })
+  },
+
   getProfile(accessToken: string) {
     return apiRequest<{ company: CompanyProfile }>('/api/settings/company', {
       accessToken,
@@ -19,14 +24,6 @@ export const companyService = {
       method: 'PUT',
       accessToken,
       body: payload,
-    })
-  },
-
-  setOperationModeProduction(accessToken: string) {
-    return apiRequest<{ company: CompanyProfile }>('/api/settings/company/operation-mode', {
-      method: 'PATCH',
-      accessToken,
-      body: { operationMode: 'PRODUCCION' },
     })
   },
 

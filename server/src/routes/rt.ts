@@ -5,6 +5,7 @@
 // ==============================================================
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { requireBranchAuthContext } from '../lib/auth.js'
 import {
   listOrdenesServicio, getOrdenServicio, createOrdenServicio, cambiarEstadoOrden,
   asignarTecnicoOrden, crearVersionPresupuesto, aprobarPresupuestoCliente,
@@ -16,13 +17,31 @@ import {
 
 const uuidP = z.string().uuid()
 const FiltersOSList = z.object({
-  estado: z.enum(['RECIBIDO','DIAGNOSTICO','PRESUPUESTO','ESPERANDO_APROBACION','APROBADO','EN_REPARACION','EN_PRUEBAS','LISTO_PARA_ENTREGA','PENDIENTE_RETIRO','ENTREGADO','RECHAZADO','CANCELADO','EN_GARANTIA']).or(z.array(z.any())).optional(),
+  estado: z.enum(['RECEPCIONADO','EN_DIAGNOSTICO','PRESUPUESTADO','ESPERANDO_AUTORIZACION','EN_REPARACION','TRABAJO_TERMINADO','LISTO_PARA_COBRO','PAGADO','ENTREGADO','RECIBIDO','DIAGNOSTICO','PRESUPUESTO','ESPERANDO_APROBACION','APROBADO','EN_PRUEBAS','LISTO_PARA_ENTREGA','PENDIENTE_RETIRO','RECHAZADO','CANCELADO','EN_GARANTIA']).or(z.array(z.any())).optional(),
   desde: z.string().optional(), hasta: z.string().optional(),
   search: z.string().optional(), sucursalId: uuidP.optional(), clienteId: uuidP.optional(),
   tecnicoAsignadoId: uuidP.optional(),
 }).strict().partial()
 
 export async function rtRoutes(app: FastifyInstance) {
+  // RayegoTech permanece fuera del flujo de Botica. La interfaz oculta estas
+  // funciones por tipo de empresa, pero el servidor también debe impedir su
+  // acceso directo por API. El contexto de autenticación se reutiliza después
+  // en los servicios mediante request.auth.
+  app.addHook('preHandler', async (request) => {
+    const auth = await requireBranchAuthContext(request)
+    const businessType = String(auth.companyTypeCode ?? '').trim().toUpperCase()
+    if (businessType !== 'SERVICIO_TECNICO' && businessType !== 'RAYEGOTECH') {
+      const error = new Error('Este módulo está reservado para empresas de servicio técnico.') as Error & {
+        statusCode: number
+        code: string
+      }
+      error.statusCode = 403
+      error.code = 'RT_MODULE_NOT_AVAILABLE'
+      throw error
+    }
+  })
+
   // ================ ORDENES SERVICIO ================
   app.get('/ordenes-servicio', async (req, _reply) => {
     const filters = FiltersOSList.parse(req.query || {}) as any
@@ -56,7 +75,7 @@ export async function rtRoutes(app: FastifyInstance) {
 
   app.put('/ordenes-servicio/:id/estado', async (req, _reply) => {
     const p = z.object({ id: uuidP }).parse(req.params)
-    const body = z.object({ estado: z.enum(['RECIBIDO','DIAGNOSTICO','PRESUPUESTO','ESPERANDO_APROBACION','APROBADO','EN_REPARACION','EN_PRUEBAS','LISTO_PARA_ENTREGA','PENDIENTE_RETIRO','ENTREGADO','RECHAZADO','CANCELADO','EN_GARANTIA']), observaciones: z.string().optional().nullable(), terminosGarantia: z.string().optional().nullable() }).strict().parse(req.body)
+    const body = z.object({ estado: z.enum(['RECEPCIONADO','EN_DIAGNOSTICO','PRESUPUESTADO','ESPERANDO_AUTORIZACION','EN_REPARACION','TRABAJO_TERMINADO','LISTO_PARA_COBRO','PAGADO','ENTREGADO','RECIBIDO','DIAGNOSTICO','PRESUPUESTO','ESPERANDO_APROBACION','APROBADO','EN_PRUEBAS','LISTO_PARA_ENTREGA','PENDIENTE_RETIRO','RECHAZADO','CANCELADO','EN_GARANTIA']), observaciones: z.string().optional().nullable(), terminosGarantia: z.string().optional().nullable() }).strict().parse(req.body)
     return cambiarEstadoOrden(req, p.id, body)
   })
 

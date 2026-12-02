@@ -8,6 +8,7 @@ import { getAuthContext } from './lib/auth.js'
 import { authRoutes } from './routes/auth.js'
 import { inventoryRoutes } from './routes/inventory.js'
 import { purchaseRoutes } from './routes/purchases.js'
+import { fundsRoutes } from './routes/funds.js'
 import { productRoutes } from './routes/products.js'
 import { salesRoutes } from './routes/sales.js'
 import { cashierRoutes } from './routes/cashier.js'
@@ -16,6 +17,7 @@ import suppliersRoutes from './routes/suppliers.js'
 import customersRoutes from './routes/customers.js'
 import dashboardRoutes from './routes/dashboard.js'
 import reportsRoutes from './routes/reports.js'
+import documentsRoutes from './routes/documents.js'
 import { implementationRoutes } from './routes/implementation.js'
 import { settingsRoutes } from './routes/settings.js'
 import { adminPosRoutes } from './routes/admin-pos.js'
@@ -169,6 +171,7 @@ export function createApp() {
     instance.register(purchaseRoutes, {
       prefix: '/api/purchases',
     })
+    instance.register(fundsRoutes, { prefix: '/api/funds' })
 
     instance.register(salesRoutes, {
       prefix: '/api/sales',
@@ -197,6 +200,11 @@ export function createApp() {
     instance.register(reportsRoutes, {
       prefix: '/api/reports',
     })
+
+    instance.register(documentsRoutes, {
+      prefix: '/api/documents',
+    })
+
 
     instance.register(settingsRoutes, {
       prefix: '/api/settings',

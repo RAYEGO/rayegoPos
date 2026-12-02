@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
-import { Building2, Loader2, MoreHorizontal, Plus, RefreshCcw, Search, ToggleLeft, X } from 'lucide-react'
+import { Building2, Database, GitBranch, Globe2, Loader2, MoreHorizontal, Plus, RefreshCcw, Search, Server, ToggleLeft, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -16,6 +16,8 @@ import { SidePanel, SidePanelClose, SidePanelContent } from '@/components/ui/sid
 import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { adminPosService } from '@/services/adminPosService'
+import { documentLookupService } from '@/services/documentLookupService'
+import { getEnvironmentBadge, systemService, type SystemEnvironment } from '@/services/systemService'
 import { useAuth } from '@/hooks/useAuth'
 import { useAuthorization } from '@/hooks/useAuthorization'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
@@ -139,6 +141,7 @@ function NativeSyncInput({
   onNormalize,
   type,
   inputMode,
+  inputRef,
 }: {
   name: string
   setValue: (name: string, value: unknown, options?: { shouldDirty?: boolean; shouldValidate?: boolean }) => void
@@ -149,6 +152,7 @@ function NativeSyncInput({
   onNormalize?: (value: string) => string
   type?: string
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode']
+  inputRef?: React.MutableRefObject<HTMLInputElement | null>
 }) {
   const ref = useRef<HTMLInputElement | null>(null)
 
@@ -184,7 +188,10 @@ function NativeSyncInput({
 
   return (
     <Input
-      ref={ref}
+      ref={(node) => {
+        ref.current = node
+        if (inputRef) inputRef.current = node
+      }}
       id={id}
       name={name}
       placeholder={placeholder}
@@ -216,13 +223,28 @@ export function EmpresasPage() {
   const [items, setItems] = useState<EmpresaListItem[]>([])
   const [tipos, setTipos] = useState<TipoEmpresaListItem[]>([])
   const [search, setSearch] = useState('')
+  const [environment, setEnvironment] = useState<SystemEnvironment | null>(null)
+  const [environmentLoading, setEnvironmentLoading] = useState(false)
+  const [environmentError, setEnvironmentError] = useState<string | null>(null)
 
   const [drawerMode, setDrawerMode] = useState<DrawerMode | null>(null)
+  const [isDemoCreation, setIsDemoCreation] = useState(false)
+  const [selectedIsDemo, setSelectedIsDemo] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isLookingUpCompanyRuc, setIsLookingUpCompanyRuc] = useState(false)
+  const companyRucInputRef = useRef<HTMLInputElement | null>(null)
+  const companyLegalNameInputRef = useRef<HTMLInputElement | null>(null)
 
   const [admins, setAdmins] = useState<EmpresaAdminListItem[]>([])
   const [branches, setBranches] = useState<EmpresaSucursalListItem[]>([])
+  const [branchDialogOpen, setBranchDialogOpen] = useState(false)
+  const [isBranchSubmitting, setIsBranchSubmitting] = useState(false)
+  const [branchCode, setBranchCode] = useState('')
+  const [branchName, setBranchName] = useState('')
+  const [branchAddress, setBranchAddress] = useState('')
+  const [branchPhone, setBranchPhone] = useState('')
+  const [branchEmail, setBranchEmail] = useState('')
   const [adminDrawerMode, setAdminDrawerMode] = useState<AdminDrawerMode | null>(null)
   const [adminSelectedId, setAdminSelectedId] = useState<string | null>(null)
   const [isAdminLoading, setIsAdminLoading] = useState(false)
@@ -305,8 +327,66 @@ export function EmpresasPage() {
     options?: { shouldDirty?: boolean; shouldValidate?: boolean },
   ) => setValue(name as never, value as never, options as never)
 
+  async function lookupCompanyRuc() {
+    if (!accessToken) return toast.error('La sesión no está disponible.')
+    const ruc = String(getValues('numeroDocumento') ?? '').trim()
+    if (!/^\d{11}$/.test(ruc)) return toast.error('Ingresa un RUC válido de 11 dígitos.')
+
+    setIsLookingUpCompanyRuc(true)
+    try {
+      const response = await documentLookupService.lookup(accessToken, ruc)
+      if (!response.found) {
+        toast.error(response.reason === 'EXTERNAL_ERROR'
+          ? 'No se pudo verificar ahora. Puedes completar los datos manualmente.'
+          : 'No se encontraron datos para ese RUC. Puedes completar los datos manualmente.')
+        return
+      }
+      const company = response.cliente
+      if (company.tipoDocumento !== 'RUC') {
+        toast.error('La consulta no devolvió información de RUC. Puedes completar los datos manualmente.')
+        return
+      }
+
+      const legalName = company.razonSocial ?? ''
+      setValue('numeroDocumento', company.numeroDocumento, { shouldDirty: true, shouldValidate: true })
+      setValue('razonSocial', legalName, { shouldDirty: true, shouldValidate: true })
+      setValue('direccion', company.direccion ?? getValues('direccion'), { shouldDirty: true })
+      if (companyRucInputRef.current) companyRucInputRef.current.value = company.numeroDocumento
+      if (companyLegalNameInputRef.current) companyLegalNameInputRef.current.value = legalName
+
+      if (company.estado && !/ACTIVO/i.test(company.estado) || company.condicion && !/HABIDO/i.test(company.condicion)) {
+        toast.warning(`RUC verificado: revisa su estado (${company.estado ?? 'sin dato'}) y condición (${company.condicion ?? 'sin dato'}).`)
+      } else {
+        toast.success('RUC verificado. Revisa los datos antes de guardar.')
+      }
+    } catch (lookupError) {
+      toast.error(lookupError instanceof Error
+        ? `${lookupError.message}. Puedes completar los datos manualmente.`
+        : 'No se pudo verificar el RUC. Puedes completar los datos manualmente.')
+    } finally {
+      setIsLookingUpCompanyRuc(false)
+    }
+  }
+
+  async function loadPlatformEnvironment() {
+    if (!accessToken) return
+    setEnvironmentLoading(true)
+    setEnvironmentError(null)
+    try {
+      setEnvironment(await systemService.getEnvironment({ accessToken }))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        void handleUnauthorized(err.status, err.message, { endpoint: 'systemEnvironment', page: 'EmpresasPage' })
+      }
+      setEnvironmentError(getApiErrorMessage(err))
+    } finally {
+      setEnvironmentLoading(false)
+    }
+  }
+
   useEffect(() => {
     if (!accessToken) return
+    void loadPlatformEnvironment()
     setIsLoading(true)
     setError(null)
     Promise.all([adminPosService.listEmpresas(accessToken), adminPosService.listTiposEmpresa(accessToken)])
@@ -348,6 +428,33 @@ export function EmpresasPage() {
       }
     } finally {
       setIsAdminLoading(false)
+    }
+  }
+
+  const handleCreateBranch = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!accessToken || !selectedId || !canManage) return
+    setIsBranchSubmitting(true)
+    try {
+      await adminPosService.createEmpresaSucursal(accessToken, selectedId, {
+        codigo: branchCode.trim().toUpperCase(),
+        nombre: branchName.trim(),
+        direccion: branchAddress.trim() || null,
+        telefono: branchPhone.trim() || null,
+        email: branchEmail.trim() || null,
+      })
+      toast.success('Sucursal creada. Verifica que esté dentro de la cantidad contratada.')
+      setBranchDialogOpen(false)
+      setBranchCode('')
+      setBranchName('')
+      setBranchAddress('')
+      setBranchPhone('')
+      setBranchEmail('')
+      await Promise.all([loadAdminsAndBranches(selectedId), reload()])
+    } catch (err) {
+      toast.error(getApiErrorMessage(err))
+    } finally {
+      setIsBranchSubmitting(false)
     }
   }
 
@@ -494,15 +601,18 @@ export function EmpresasPage() {
   function closeDrawer() {
     setDrawerMode(null)
     setSelectedId(null)
+    setSelectedIsDemo(false)
     setAdmins([])
     setBranches([])
     setAdminDrawerMode(null)
     setAdminSelectedId(null)
   }
 
-  function openDrawer(mode: DrawerMode, empresa?: EmpresaListItem | EmpresaDetail) {
+  function openDrawer(mode: DrawerMode, empresa?: EmpresaListItem | EmpresaDetail, asDemo = false) {
     setDrawerMode(mode)
     setSelectedId(empresa?.id ?? null)
+    setIsDemoCreation(mode === 'create' && asDemo)
+    setSelectedIsDemo(mode !== 'create' && Boolean(empresa?.esDemo))
 
     if (mode === 'create') {
       const firstTipo = tipos.find((t) => t.activo) ?? tipos[0]
@@ -545,6 +655,7 @@ export function EmpresasPage() {
 
     detailPromise
       .then((detail) => {
+        setSelectedIsDemo(detail.esDemo)
         reset({
           tipoEmpresaId: detail.tipoEmpresaId,
           razonSocial: detail.razonSocial,
@@ -643,6 +754,7 @@ export function EmpresasPage() {
         const onboarding = Boolean(typedValues.onboarding)
         if (onboarding) {
           await adminPosService.createEmpresaOnboarding(accessToken, {
+            esDemo: isDemoCreation,
             empresa: payload,
             sucursal: {
               codigo: (typedValues.sucursalCodigo ?? '').trim(),
@@ -665,7 +777,7 @@ export function EmpresasPage() {
         } else {
           await adminPosService.createEmpresa(accessToken, payload)
         }
-        toast.success('Empresa creada correctamente.')
+        toast.success(isDemoCreation ? 'Empresa demo y acceso administrador creados. Guarda las credenciales para compartirlas.' : 'Empresa creada correctamente.')
       } else if (drawerMode === 'edit' && selectedId) {
         await adminPosService.updateEmpresa(accessToken, selectedId, payload)
         toast.success('Empresa actualizada correctamente.')
@@ -711,8 +823,42 @@ export function EmpresasPage() {
             <Plus className="h-4 w-4" />
             Nueva empresa
           </Button>
+          <Button variant="outline" onClick={() => openDrawer('create', undefined, true)} disabled={!canManage}>
+            <Plus className="h-4 w-4" />
+            Crear empresa demo
+          </Button>
         </div>
       </div>
+
+      <Card className="border-border/70 shadow-sm">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="space-y-1">
+            <CardTitle className="text-base">Entorno de plataforma</CardTitle>
+            <CardDescription>Diagnóstico técnico de la instancia para soporte de Admin POS.</CardDescription>
+          </div>
+          <Button size="sm" variant="outline" onClick={() => void loadPlatformEnvironment()} disabled={environmentLoading}>
+            <RefreshCcw className={`mr-2 h-4 w-4 ${environmentLoading ? 'animate-spin' : ''}`} />
+            {environmentLoading ? 'Actualizando…' : 'Actualizar entorno'}
+          </Button>
+        </CardHeader>
+        <CardContent>
+          {environmentError ? (
+            <p className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{environmentError}</p>
+          ) : environment ? (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+              <div className="rounded-lg border p-3"><p className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Globe2 className="h-3.5 w-3.5" />Entorno</p><p className="mt-2 text-sm font-semibold">{getEnvironmentBadge(environment.environment).label}</p></div>
+              <div className="rounded-lg border p-3"><p className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Server className="h-3.5 w-3.5" />API</p><p className="mt-2 break-words text-sm font-semibold">{environment.api}</p></div>
+              <div className="rounded-lg border p-3"><p className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Database className="h-3.5 w-3.5" />Base de datos</p><p className="mt-2 break-words text-sm font-semibold">{environment.database}</p></div>
+              <div className="rounded-lg border p-3"><p className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><GitBranch className="h-3.5 w-3.5" />Rama</p><p className="mt-2 break-words text-sm font-semibold">{environment.branch ?? '—'}</p></div>
+              <div className="rounded-lg border p-3"><p className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Database className="h-3.5 w-3.5" />Conexión BD</p><p className={`mt-2 text-sm font-semibold ${environment.databaseConnected ? 'text-emerald-700' : 'text-destructive'}`}>{environment.databaseConnected ? 'Conectada' : 'No conectada'}</p></div>
+            </div>
+          ) : environmentLoading ? (
+            <p className="text-sm text-muted-foreground">Consultando entorno…</p>
+          ) : (
+            <p className="text-sm text-muted-foreground">No hay información de entorno disponible.</p>
+          )}
+        </CardContent>
+      </Card>
 
       {isLoading ? (
         <div className="flex items-center justify-center py-24">
@@ -750,6 +896,7 @@ export function EmpresasPage() {
                     <div className="flex items-center gap-2">
                       <Building2 className="h-4 w-4 text-muted-foreground" />
                       <CardTitle className="truncate text-base">{empresa.razonSocial}</CardTitle>
+                      {empresa.esDemo ? <Badge variant="outline" className="shrink-0 border-amber-300 bg-amber-50 text-amber-800">Demo</Badge> : null}
                     </div>
                     <CardDescription className="mt-1">RUC {empresa.numeroDocumento}</CardDescription>
                   </div>
@@ -801,11 +948,11 @@ export function EmpresasPage() {
             <header className="flex shrink-0 items-start justify-between gap-4 border-b px-6 py-4">
               <div className="space-y-1">
                 <h2 className="text-xl font-semibold tracking-tight">
-                  {drawerMode === 'create' ? 'Nueva empresa' : drawerMode === 'edit' ? 'Editar empresa' : 'Detalle de empresa'}
+                  {drawerMode === 'create' ? (isDemoCreation ? 'Crear empresa demo' : 'Nueva empresa') : drawerMode === 'edit' ? 'Editar empresa' : 'Detalle de empresa'}
                 </h2>
                 <p className="text-sm text-muted-foreground">
                   {drawerMode === 'create'
-                    ? 'Registra una nueva empresa y asigna su tipo.'
+                    ? isDemoCreation ? 'Prepara un espacio de demostración reutilizable y sus credenciales de acceso.' : 'Registra una nueva empresa y asigna su tipo.'
                     : drawerMode === 'edit'
                       ? 'Actualiza la información y el tipo de empresa.'
                       : 'Consulta los datos de la empresa.'}
@@ -820,6 +967,12 @@ export function EmpresasPage() {
 
             <ScrollArea className="min-h-0 flex-1" viewportClassName="px-6 py-4 pb-32">
               <div className="space-y-5">
+                {drawerMode === 'create' && isDemoCreation ? (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+                    <p className="font-semibold">Entorno de demostración reutilizable</p>
+                    <p className="mt-1">Crea una empresa con datos ficticios y entrega las credenciales definidas aquí a un cliente a la vez. Antes de compartirla con otra persona, cambia las credenciales y restablece los datos de prueba. La emisión electrónica en producción quedará bloqueada para esta empresa.</p>
+                  </div>
+                ) : null}
                 <div className="space-y-1.5">
                   <Label>Tipo de empresa <span className="text-destructive">*</span></Label>
                   <Controller
@@ -851,19 +1004,27 @@ export function EmpresasPage() {
                       setValue={nativeSetValue}
                       disabled={readOnly}
                       defaultValue={getValues('razonSocial')}
+                      inputRef={companyLegalNameInputRef}
                     />
                     <FieldError message={errors.razonSocial?.message} />
                   </div>
 
                   <div className="space-y-1.5">
                     <Label>RUC <span className="text-destructive">*</span></Label>
-                    <NativeSyncInput
-                      name="numeroDocumento"
-                      setValue={nativeSetValue}
-                      disabled={readOnly}
-                      defaultValue={getValues('numeroDocumento')}
-                      inputMode="numeric"
-                    />
+                    <div className="flex gap-2">
+                      <NativeSyncInput
+                        name="numeroDocumento"
+                        setValue={nativeSetValue}
+                        disabled={readOnly}
+                        defaultValue={getValues('numeroDocumento')}
+                        inputMode="numeric"
+                        inputRef={companyRucInputRef}
+                      />
+                      <Button type="button" variant="outline" className="shrink-0" onClick={() => void lookupCompanyRuc()} disabled={readOnly || isSubmitting || isLookingUpCompanyRuc}>
+                        {isLookingUpCompanyRuc ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
+                        {isLookingUpCompanyRuc ? 'Consultando…' : 'Verificar RUC'}
+                      </Button>
+                    </div>
                     <FieldError message={errors.numeroDocumento?.message} />
                   </div>
 
@@ -1078,6 +1239,38 @@ export function EmpresasPage() {
                   <div className="rounded-2xl border p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
+                        <p className="text-sm font-semibold text-foreground">Sucursales ({branches.length})</p>
+                        <p className="text-xs text-muted-foreground">Las altas corresponden a Admin POS y deben respetar la cantidad contratada.</p>
+                      </div>
+                      {canManage ? (
+                        <Button type="button" size="sm" variant="outline" onClick={() => setBranchDialogOpen(true)}>
+                          <Plus className="h-4 w-4" />
+                          Nueva sucursal
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="mt-4 space-y-2">
+                      {branches.map((branch) => (
+                        <div key={branch.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium">{branch.nombre}</p>
+                              <p className="text-xs text-muted-foreground">{branch.codigo}{branch.esPrincipal ? ' · Principal' : ''}</p>
+                            </div>
+                          </div>
+                          <Badge variant={branch.activo ? 'success' : 'outline'}>{branch.activo ? 'Activa' : 'Inactiva'}</Badge>
+                        </div>
+                      ))}
+                      {branches.length === 0 ? <p className="text-sm text-muted-foreground">Esta empresa aún no tiene sucursales.</p> : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {drawerMode !== 'create' ? (
+                  <div className="rounded-2xl border p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
                         <p className="text-sm font-semibold text-foreground">Administradores de empresa</p>
                         <p className="text-xs text-muted-foreground">
                           Crea y gestiona los usuarios con rol ADMIN_EMPRESA para esta empresa.
@@ -1118,6 +1311,46 @@ export function EmpresasPage() {
                                 </Badge>
                                 {canManageAdmins ? (
                                   <>
+                                    {selectedIsDemo ? (
+                                      admin.demoAccesoActivo ? (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          onClick={async () => {
+                                            if (!selectedId) return
+                                            try {
+                                              await adminPosService.setDemoAccessUser(accessToken, selectedId, null)
+                                              toast.success('Acceso a la demo finalizado. La sesión activa quedará invalidada.')
+                                              await loadAdminsAndBranches(selectedId)
+                                            } catch (err) {
+                                              toast.error(getApiErrorMessage(err))
+                                            }
+                                          }}
+                                        >
+                                          Finalizar acceso
+                                        </Button>
+                                      ) : (
+                                        <Button
+                                          type="button"
+                                          variant="outline"
+                                          size="sm"
+                                          disabled={!admin.activo}
+                                          onClick={async () => {
+                                            if (!selectedId) return
+                                            try {
+                                              await adminPosService.setDemoAccessUser(accessToken, selectedId, admin.id)
+                                              toast.success('Acceso a la demo asignado. Cualquier sesión demo anterior quedó invalidada.')
+                                              await loadAdminsAndBranches(selectedId)
+                                            } catch (err) {
+                                              toast.error(getApiErrorMessage(err))
+                                            }
+                                          }}
+                                        >
+                                          Dar acceso a demo
+                                        </Button>
+                                      )
+                                    ) : null}
                                     <Button type="button" variant="outline" size="sm" onClick={() => openAdminDrawerEdit(admin)}>
                                       Editar
                                     </Button>
@@ -1166,6 +1399,45 @@ export function EmpresasPage() {
                 </div>
               </div>
             </ScrollArea>
+
+            <Dialog open={branchDialogOpen} onOpenChange={setBranchDialogOpen}>
+              <DialogContent className="max-w-xl">
+                <form onSubmit={handleCreateBranch} className="space-y-4">
+                  <DialogHeader>
+                    <DialogTitle>Nueva sucursal</DialogTitle>
+                  </DialogHeader>
+                  <p className="text-sm text-muted-foreground">Confirma que la empresa tenga contratada esta sucursal antes de crearla.</p>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-branch-code">Código</Label>
+                      <Input id="new-branch-code" value={branchCode} onChange={(event) => setBranchCode(event.target.value)} maxLength={20} required disabled={isBranchSubmitting} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-branch-name">Nombre</Label>
+                      <Input id="new-branch-name" value={branchName} onChange={(event) => setBranchName(event.target.value)} maxLength={150} required disabled={isBranchSubmitting} />
+                    </div>
+                    <div className="space-y-1.5 sm:col-span-2">
+                      <Label htmlFor="new-branch-address">Dirección</Label>
+                      <Input id="new-branch-address" value={branchAddress} onChange={(event) => setBranchAddress(event.target.value)} maxLength={255} disabled={isBranchSubmitting} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-branch-phone">Teléfono</Label>
+                      <Input id="new-branch-phone" value={branchPhone} onChange={(event) => setBranchPhone(event.target.value)} maxLength={30} disabled={isBranchSubmitting} />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="new-branch-email">Correo</Label>
+                      <Input id="new-branch-email" type="email" value={branchEmail} onChange={(event) => setBranchEmail(event.target.value)} maxLength={150} disabled={isBranchSubmitting} />
+                    </div>
+                  </div>
+                  <DialogFooter>
+                    <Button type="button" variant="outline" onClick={() => setBranchDialogOpen(false)} disabled={isBranchSubmitting}>Cancelar</Button>
+                    <Button type="submit" disabled={isBranchSubmitting || !branchCode.trim() || !branchName.trim()}>
+                      {isBranchSubmitting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Guardando</> : 'Crear sucursal'}
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
 
             <Dialog open={Boolean(adminDrawerMode)} onOpenChange={(open) => !open && closeAdminDrawer()}>
               <DialogContent key={adminDialogKey} className="max-w-xl">

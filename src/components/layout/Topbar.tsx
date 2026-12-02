@@ -1,17 +1,18 @@
 import { useEffect, useState } from 'react'
+import { AccountDialogs } from '@/components/layout/AccountDialogs'
 import { RoleBadge } from '@/components/auth/RoleBadge'
-import { Bell, Building2, Globe2, LogOut, Menu, Search, UserRound } from 'lucide-react'
+import { Bell, Building2, Globe2, LogOut, Menu, UserRound } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import { useAuth } from '@/hooks/useAuth'
 import { useAuthorization } from '@/hooks/useAuthorization'
 import { paths } from '@/routes/paths'
 import { getEnvironmentBadge, systemService, type EnvironmentMode } from '@/services/systemService'
 
 type TopbarProps = {
+  isSidebarPinned: boolean
   onOpenNavigation: () => void
 }
 
@@ -82,13 +83,19 @@ function useEnvironmentStatus(accessToken?: string, authenticated = false): Envi
   return status
 }
 
-export function Topbar({ onOpenNavigation }: TopbarProps) {
+export function Topbar({ isSidebarPinned, onOpenNavigation }: TopbarProps) {
   const navigate = useNavigate()
-  const { session, logout } = useAuth()
+  const { session, logout, setSession } = useAuth()
   const { hasRole } = useAuthorization()
   const isPlatformAdmin = hasRole('ADMIN_POS')
   const environmentStatus = useEnvironmentStatus(session?.accessToken, Boolean(session?.accessToken))
-
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [preferencesOpen, setPreferencesOpen] = useState(false)
+  const givenNames = session?.user.givenNames?.trim() || session?.user.fullName.split(' ')[0] || 'Usuario'
+  const firstSurname = session?.user.firstSurname?.trim()
+  const shortProfileName = firstSurname && `${givenNames} ${firstSurname}`.length <= 24
+    ? `${givenNames} ${firstSurname}`
+    : givenNames
   async function handleLogout() {
     await logout('Topbar.handleLogout')
     toast.success('Sesión cerrada correctamente.')
@@ -98,35 +105,25 @@ export function Topbar({ onOpenNavigation }: TopbarProps) {
   return (
     <header className="sticky top-0 z-40 border-b bg-background/80 backdrop-blur">
       <div className="mx-auto flex h-16 w-full max-w-[1400px] items-center gap-3 px-4 sm:px-6">
-        <div className="flex min-w-0 flex-1 items-center gap-3">
+        <div className="flex shrink-0 items-center gap-3">
           <Button
             type="button"
             variant="ghost"
             size="icon"
-            className="lg:hidden"
+            className={isSidebarPinned ? 'hidden' : ''}
             aria-label="Abrir menú principal"
             onClick={onOpenNavigation}
           >
             <Menu />
           </Button>
 
-          <div className="lg:hidden leading-tight">
+          <div className={`leading-tight ${isSidebarPinned ? 'hidden' : ''}`}>
             <div className="text-sm font-semibold text-foreground">Rayego POS</div>
             <div className="text-xs text-muted-foreground">Botica &amp; Farmacia</div>
           </div>
         </div>
 
-        <div className="hidden w-[420px] max-w-[42vw] items-center lg:flex">
-          <div className="relative w-full">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              className="pl-9 rounded-lg bg-muted/40 border-transparent focus-visible:bg-background focus-visible:border-input"
-              placeholder="Buscar en Rayego POS (próximamente)"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-2">
           {environmentStatus ? (
             <div
               className={
@@ -172,10 +169,13 @@ export function Topbar({ onOpenNavigation }: TopbarProps) {
             </div>
           ) : null}
           {session?.user.roleName ? (
-            <div className="hidden items-center gap-1 rounded-full bg-muted/70 px-3 py-1 text-xs text-muted-foreground md:flex">
+            <div className="hidden max-w-[180px] items-center gap-1 rounded-full bg-muted/70 px-3 py-1 text-xs text-muted-foreground md:flex">
               <span className="truncate">{session.user.roleName}</span>
             </div>
           ) : null}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -191,7 +191,7 @@ export function Topbar({ onOpenNavigation }: TopbarProps) {
               <Button type="button" variant="ghost" className="gap-2 px-2 sm:px-3">
                 <UserRound />
                 <span className="hidden text-sm font-medium md:inline">
-                  {session?.user.fullName ?? 'Usuario'}
+                  {shortProfileName}
                 </span>
               </Button>
             </DropdownMenuTrigger>
@@ -212,8 +212,8 @@ export function Topbar({ onOpenNavigation }: TopbarProps) {
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem disabled>Mi cuenta (próximamente)</DropdownMenuItem>
-              <DropdownMenuItem disabled>Preferencias (próximamente)</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setAccountOpen(true)}>Mi cuenta</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setPreferencesOpen(true)}>Preferencias</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onSelect={(event) => {
@@ -228,6 +228,24 @@ export function Topbar({ onOpenNavigation }: TopbarProps) {
           </DropdownMenu>
         </div>
       </div>
+      {session ? <AccountDialogs
+        accountOpen={accountOpen}
+        setAccountOpen={setAccountOpen}
+        preferencesOpen={preferencesOpen}
+        setPreferencesOpen={setPreferencesOpen}
+        accessToken={session.accessToken}
+        session={session}
+        onAccountUpdated={(account) => setSession({
+          ...session,
+          user: {
+            ...session.user,
+            email: account.email,
+            fullName: `${account.firstName} ${account.lastName}`.trim(),
+            givenNames: account.firstName.trim(),
+            firstSurname: account.lastName.trim().split(/\s+/)[0] ?? '',
+          },
+        })}
+      /> : null}
     </header>
   )
 }

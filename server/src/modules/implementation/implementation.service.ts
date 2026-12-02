@@ -8,6 +8,7 @@ import {
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
+import { isDevelopmentRuntime } from '../../lib/runtimeEnvironment.js'
 import { IMPLEMENTATION_MESSAGES } from '../../shared/implementation/messages.js'
 import {
   convertAmountToBaseUnit,
@@ -60,7 +61,12 @@ function resolveLotStatus({
 
 function assertAdmin(request: FastifyRequest) {
   const roles = request.auth?.roles ?? []
-  if (!roles.includes('ADMIN') && !roles.includes('ADMIN_EMPRESA')) {
+  if (
+    !roles.includes('ADMIN') &&
+    !roles.includes('ADMIN_EMPRESA') &&
+    !roles.includes('ADMIN_BOTICA') &&
+    !roles.includes('ADMIN_SERVICIO_TECNICO')
+  ) {
     throw createHttpError(403, 'No tienes permisos para acceder a esta sección.')
   }
 }
@@ -583,7 +589,10 @@ type PurgeTestDataPayload = {
 }
 
 export async function purgeTestData(payload: PurgeTestDataPayload, request: FastifyRequest) {
-  requirePermission(request, 'configuracion.read')
+  await requirePermission(request, 'configuracion.read')
+  if (!isDevelopmentRuntime()) {
+    throw createHttpError(403, 'La limpieza de datos de prueba solo estÃ¡ habilitada en el entorno DEV.')
+  }
   const { companyId } = await requireBranchAuthContext(request)
   assertAdmin(request)
   await assertCompanyInImplementationMode(companyId)

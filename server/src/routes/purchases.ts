@@ -1,10 +1,13 @@
 import {
+  AfectacionIgv,
   EstadoCompra,
   EstadoCompraFinanciero,
   EstadoCompraLogistico,
   TipoComprobante,
+  TipoDocumentoIdentidad,
 } from '@prisma/client'
 import type { FastifyInstance } from 'fastify'
+import { fundAmountSchema } from './funds.js'
 import { z } from 'zod'
 import {
   createPurchaseOrder,
@@ -30,9 +33,17 @@ const getPurchaseOrderParamSchema = z.object({
   id: z.string().uuid(),
 })
 
+const purchaseOccasionalSupplierSchema = z.object({
+  nombre: z.string().max(200).optional(),
+  tipoDocumento: z.nativeEnum(TipoDocumentoIdentidad).optional(),
+  numeroDocumento: z.string().max(20).optional(),
+})
+
 const createPurchaseOrderSchema = z.object({
   sucursalId: z.string().uuid().optional(),
-  proveedorId: z.string().uuid(),
+  proveedorId: z.string().uuid().nullish(),
+  proveedorOcasional: purchaseOccasionalSupplierSchema.optional(),
+  guardarProveedor: z.boolean().optional(),
   fechaEmision: z.string().optional(),
   fechaRecepcion: z.string().optional(),
   tipoComprobante: z.nativeEnum(TipoComprobante).optional(),
@@ -47,6 +58,7 @@ const createPurchaseOrderSchema = z.object({
         cantidad: z.number().int().positive(),
         costoUnitario: z.number().nonnegative(),
         porcentajeImpuesto: z.number().min(0).max(100).optional(),
+        afectacionIgv: z.nativeEnum(AfectacionIgv).optional(),
       }),
     )
     .min(1),
@@ -80,16 +92,19 @@ const createPurchaseReceptionSchema = z.object({
 
 const returnPurchaseItemSchema = z.object({
   lotId: z.string().uuid(),
+  detalleCompraId: z.string().uuid().optional(),
   target: z.enum(['DISPONIBLE', 'RESERVADO', 'BLOQUEADO']),
   quantity: z.number().int().positive(),
   observaciones: z.string().max(255).optional(),
 })
 
 const registerPurchasePaymentSchema = z.object({
+  fondoId: z.string().uuid(),
+  idempotencyKey: z.string().uuid(),
   compraId: z.string().uuid(),
   formaPagoId: z.string().uuid(),
-  monto: z.number().positive(),
-  fechaPago: z.string().optional(),
+  monto: fundAmountSchema,
+  fechaPago: z.iso.date().optional(),
   referenciaExterna: z.string().max(120).optional(),
   observaciones: z.string().max(255).optional(),
 })

@@ -33,10 +33,13 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AuthorizationGate } from '@/components/auth/AuthorizationGate'
 import { useAuth } from '@/hooks/useAuth'
+import { ReportesPlataformaPage } from '@/pages/ReportesPlataformaPage'
 import { useBusinessFeatures } from '@/hooks/useBusinessFeatures'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { reportsService } from '@/services/reportsService'
+import { ReportsWorkspace } from '@/components/reports/ReportsWorkspace'
+import { canViewCompanyReports } from '@shared/reportAccess'
 import { rtService } from '@/services/rtService'
 import type {
   CashierReportResponse,
@@ -196,6 +199,13 @@ const categories: Array<{
 ]
 
 export function ReportesPage() {
+  const { session } = useAuth()
+  const { isFeatureEnabled } = useBusinessFeatures()
+  if (session?.user.roles.includes('ADMIN_POS')) return <ReportesPlataformaPage />
+  return isFeatureEnabled('reports_section_technical_service') ? <TechnicalReportsPage /> : <ReportsWorkspace />
+}
+
+function TechnicalReportsPage() {
   const { session } = useAuth()
   const accessToken = session?.accessToken ?? ''
   const { isFeatureEnabled } = useBusinessFeatures()
@@ -779,7 +789,7 @@ export function ReportesPage() {
                       <SelectValue placeholder="Sucursal" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="all">Todas</SelectItem>
+                      {canViewCompanyReports(session?.user.roles ?? []) ? <SelectItem value="all">Todas las sucursales</SelectItem> : <SelectItem value="all">Mi sucursal</SelectItem>}
                       {branches.map((branch) => (
                         <SelectItem key={branch.id} value={branch.id}>
                           {branch.nombre}

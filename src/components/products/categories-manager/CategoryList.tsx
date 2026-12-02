@@ -29,7 +29,7 @@ export function CategoryList({ records, selectedId, onSelect, className }: Categ
               type="button"
               className={cn(
                 'flex w-full items-start justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors',
-                selected ? 'border-primary/40 bg-primary/5' : 'border-transparent hover:bg-muted/40',
+                selected ? 'border-primary/40 bg-primary/5' : 'border-border hover:bg-muted/40',
               )}
               onClick={() => onSelect(record.id)}
             >

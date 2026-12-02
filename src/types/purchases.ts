@@ -20,6 +20,21 @@ export type PurchaseFinancialStatus = 'SIN_PAGAR' | 'PAGO_PARCIAL' | 'PAGADA'
 
 export type PurchaseReceiptStatus = 'PROGRAMADA' | 'RECIBIDA' | 'OBSERVADA'
 
+/// Origen del proveedor de una compra: ficha del padrón u ocasional (solo snapshot).
+export type PurchaseSupplierOrigin = 'REGISTRADO' | 'OCASIONAL'
+
+/// Afectación tributaria del IGV de una línea de compra. Es independiente de la tasa:
+/// una línea EXONERADO tributa 0 aunque tenga una tasa configurada mayor a 0.
+export type PurchaseIgvAffectation = 'GRAVADO' | 'EXONERADO'
+
+export type PurchaseDocumentType = 'DNI' | 'RUC' | 'CE' | 'PASAPORTE' | 'OTRO'
+
+export type PurchaseOccasionalSupplierInput = {
+  nombre?: string
+  tipoDocumento?: PurchaseDocumentType
+  numeroDocumento?: string
+}
+
 export type PurchasesDashboardResponse = {
   summary: {
     totalOrders: number
@@ -36,9 +51,10 @@ export type PurchasesDashboardResponse = {
   orders: Array<{
     id: string
     code: string
-    supplierId: string
+    supplierId: string | null
     supplierName: string
-    supplierDocument: string
+    supplierDocument: string | null
+    supplierOrigin: PurchaseSupplierOrigin
     branchId: string
     branchName: string
     buyerId: string
@@ -99,6 +115,7 @@ export type PurchasesDashboardResponse = {
     formPaymentId: string
     formPaymentCode: string
     formPaymentName: string
+    fundName: string | null
     amount: number
     paidAt: string | null
     reference: string | null
@@ -160,7 +177,9 @@ export type PurchasesDashboardResponse = {
 
 export type CreatePurchaseOrderPayload = {
   sucursalId?: string
-  proveedorId: string
+  proveedorId?: string | null
+  proveedorOcasional?: PurchaseOccasionalSupplierInput
+  guardarProveedor?: boolean
   fechaEmision?: string
   fechaRecepcion?: string
   estado: 'BORRADOR' | 'REGISTRADA'
@@ -170,6 +189,7 @@ export type CreatePurchaseOrderPayload = {
     cantidad: number
     costoUnitario: number
     porcentajeImpuesto?: number
+    afectacionIgv?: PurchaseIgvAffectation
   }>
 }
 
@@ -194,12 +214,15 @@ export type CreatePurchaseReceptionPayload = {
 
 export type ReturnPurchaseItemPayload = {
   lotId: string
+  detalleCompraId?: string
   target: 'DISPONIBLE' | 'RESERVADO' | 'BLOQUEADO'
   quantity: number
   observaciones?: string
 }
 
 export type RegisterPurchasePaymentPayload = {
+  fondoId: string
+  idempotencyKey: string
   compraId: string
   formaPagoId: string
   monto: number
@@ -222,6 +245,7 @@ export type PurchaseOrderDetailItem = {
   unitCostPresentation: number
   unitCostBase: number
   taxRate: number
+  afectacionIgv: PurchaseIgvAffectation
   subtotal: number
   taxAmount: number
   total: number
@@ -245,11 +269,13 @@ export type PurchaseOrderDetail = {
     igvPorDefecto: number
   }
   supplier: {
-    id: string
+    id: string | null
     razonSocial: string
-    numeroDocumento: string
+    tipoDocumento: PurchaseDocumentType | null
+    numeroDocumento: string | null
     contactoTelefono: string | null
   }
+  supplierOrigin: PurchaseSupplierOrigin
   branch: {
     id: string
     nombre: string

@@ -31,7 +31,6 @@ export function ReceiptViewer({ receipt, className }: ReceiptViewerProps) {
     () => receipt.payments.reduce((sum, payment) => sum + payment.amount, 0),
     [receipt.payments],
   )
-
   return (
     <div
       className={[
@@ -41,7 +40,7 @@ export function ReceiptViewer({ receipt, className }: ReceiptViewerProps) {
         .filter(Boolean)
         .join(' ')}
     >
-      <div className="space-y-1 text-center">
+      <div className={receipt.company.logoUrl ? 'flex items-start gap-2 text-left' : 'space-y-1 text-center'}>
         {receipt.company.logoUrl ? (
           <img
             src={receipt.company.logoUrl}
@@ -53,25 +52,22 @@ export function ReceiptViewer({ receipt, className }: ReceiptViewerProps) {
               void parent
               el.style.display = 'none'
             }}
-            style={{
-              display: 'block',
-              height: 'auto',
-              width: 'auto',
-              maxHeight: 28,
-              maxWidth: '60mm',
-              objectFit: 'contain',
-              margin: '0 auto 2px auto',
-            }}
+            className="h-[18mm] w-[18mm] shrink-0 object-contain"
           />
         ) : null}
-        <p className="text-[12px] font-bold">
-          {receipt.company.nombreComercial ?? receipt.company.razonSocial}
-        </p>
-        <p>RUC: {receipt.company.ruc}</p>
-        {receipt.company.direccion ? <p>{receipt.company.direccion}</p> : null}
-        {receipt.company.telefono ? <p>{receipt.company.telefono}</p> : null}
-        {receipt.company.email ? <p>{receipt.company.email}</p> : null}
-        <p className="pt-1 font-semibold">{receipt.branch.nombre}</p>
+        <div className={receipt.company.logoUrl ? 'min-w-0 flex-1 space-y-0.5 break-words' : 'space-y-1'}>
+          <p className="text-[12px] font-bold">
+            {receipt.company.nombreComercial ?? receipt.company.razonSocial}
+          </p>
+          <p>RUC: {receipt.company.ruc}</p>
+          {receipt.company.direccion ? <p>{receipt.company.direccion}</p> : null}
+          {receipt.company.telefono ? <p>Tel.: {receipt.company.telefono}</p> : null}
+          {receipt.company.email ? <p>{receipt.company.email}</p> : null}
+        </div>
+      </div>
+
+      <div className="mt-2 space-y-0.5 border-t border-dashed border-black/50 pt-2 text-center">
+        <p className="font-semibold">{receipt.branch.nombre}</p>
         {receipt.branch.direccion ? <p>{receipt.branch.direccion}</p> : null}
       </div>
 

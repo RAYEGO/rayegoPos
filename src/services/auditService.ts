@@ -42,6 +42,7 @@ export type AuditListEntry = {
 export type AuditListParams = {
   search?: string
   userId?: string
+  branchId?: string
   tabla?: string
   accion?: AuditAction
   fechaDesde?: string
@@ -65,6 +66,7 @@ export const auditService = {
     const query = new URLSearchParams()
     if (params.search) query.set('search', params.search)
     if (params.userId) query.set('usuarioId', params.userId)
+    if (params.branchId) query.set('branchId', params.branchId)
     if (params.tabla) query.set('tabla', params.tabla)
     if (params.accion) query.set('accion', params.accion)
     if (params.fechaDesde) query.set('fechaDesde', params.fechaDesde)

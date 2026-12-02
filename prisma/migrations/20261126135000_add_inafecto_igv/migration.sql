@@ -1,0 +1,1 @@
+ALTER TYPE "public"."AfectacionIgv" ADD VALUE IF NOT EXISTS 'INAFECTO';

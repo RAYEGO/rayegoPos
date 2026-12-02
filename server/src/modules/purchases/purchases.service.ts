@@ -1,22 +1,20 @@
 import {
   AccionAuditoria,
-  CodigoFormaPago,
+  AfectacionIgv,
   EstadoCompra,
   EstadoCompraFinanciero,
   EstadoCompraLogistico,
-  EstadoAperturaCaja,
   EstadoLote,
   OrigenMovimientoInventario,
-  OperacionCaja,
+  OrigenProveedorCompra,
   Prisma,
   TipoComprobante,
-  TipoMovimientoCaja,
+  TipoDocumentoIdentidad,
   TipoMovimientoInventario,
 } from '@prisma/client'
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { getAuthContext, requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
-import { formatDateInTimeZone, isSameDateInTimeZone } from '../../lib/timeZoneDate.js'
 import {
   buildPackagingSnapshot,
   convertAmountToBaseUnit,
@@ -24,6 +22,52 @@ import {
   resolvePackagingOperationContext,
 } from '../../lib/productPackaging.js'
 import { buildEnsureDefaultPaymentMethodsUpsert, classifyPaymentMethod } from '../../shared/payment-catalog.js'
+import { changeFundBalance, requireFundsAccess, runFundsTransaction } from '../funds/funds.service.js'
+import {
+  calculatePurchaseLineTaxAmount,
+  resolvePurchaseLineTaxation,
+} from './purchaseTax.js'
+
+const receiptLotSelect = {
+  id: true, numeroLote: true, fechaVencimiento: true, stockInicial: true,
+  stockDisponible: true, stockReservado: true, stockBloqueado: true, costoUnitario: true, createdAt: true,
+  movimientosInventario: {
+    where: { deletedAt: null, origen: OrigenMovimientoInventario.COMPRA, tipo: TipoMovimientoInventario.ENTRADA },
+    select: { detalleCompraId: true, cantidad: true },
+  },
+} satisfies Prisma.LoteSelect
+
+const receiptMovements = {
+  where: { deletedAt: null, origen: OrigenMovimientoInventario.COMPRA, tipo: TipoMovimientoInventario.ENTRADA },
+  select: { cantidad: true, costoUnitario: true, fechaMovimiento: true, lote: { select: receiptLotSelect } },
+} satisfies Prisma.MovimientoInventarioFindManyArgs
+
+type ReceiptLot = Prisma.LoteGetPayload<{ select: typeof receiptLotSelect }>
+function receivedLots(detail: {
+  id: string; lotes: ReceiptLot[]
+  movimientosInventario: Array<{ cantidad: number; costoUnitario: Prisma.Decimal | null; fechaMovimiento: Date; lote: ReceiptLot | null }>
+}) {
+  const tracked = detail.movimientosInventario.flatMap((movement) => movement.lote ? [{
+    ...movement.lote, stockInicial: movement.cantidad, createdAt: movement.fechaMovimiento,
+    receiptCost: movement.costoUnitario ?? movement.lote.costoUnitario,
+  }] : [])
+  const trackedIds = new Set(tracked.map((lot) => lot.id))
+  const legacy = detail.lotes.filter((lot) => !trackedIds.has(lot.id)).map((lot) => ({
+    ...lot, stockInicial: Math.max(0, lot.stockInicial - lot.movimientosInventario.reduce((sum, entry) => sum + (entry.detalleCompraId !== detail.id ? entry.cantidad : 0), 0)),
+    receiptCost: lot.costoUnitario,
+  }))
+  return [...legacy, ...tracked]
+}
+
+async function receptionTransaction<T>(callback: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await prisma.$transaction(callback, { maxWait: 15_000, timeout: 45_000, isolationLevel: 'Serializable' }) }
+    catch (error) {
+      if (attempt < 2 && error instanceof Prisma.PrismaClientKnownRequestError && ['P2034', 'P2002'].includes(error.code)) continue
+      throw error
+    }
+  }
+}
 
 const purchaseInclude = {
   sucursal: {
@@ -36,6 +80,7 @@ const purchaseInclude = {
     select: {
       id: true,
       razonSocial: true,
+      tipoDocumento: true,
       numeroDocumento: true,
       contactoTelefono: true,
     },
@@ -83,17 +128,9 @@ const purchaseInclude = {
         where: {
           deletedAt: null,
         },
-        select: {
-          id: true,
-          numeroLote: true,
-          fechaVencimiento: true,
-          stockInicial: true,
-              stockDisponible: true,
-              stockReservado: true,
-              stockBloqueado: true,
-          createdAt: true,
-        },
+        select: receiptLotSelect,
       },
+      movimientosInventario: receiptMovements,
     },
   },
 } satisfies Prisma.CompraInclude
@@ -111,9 +148,18 @@ type PurchaseDashboardFilters = {
   supplierId?: string
 }
 
+/// Datos del proveedor ocasional (compra rápida). Se guardan como snapshot histórico.
+type PurchaseOccasionalSupplierPayload = {
+  nombre?: string
+  tipoDocumento?: TipoDocumentoIdentidad
+  numeroDocumento?: string
+}
+
 type CreatePurchaseOrderPayload = {
   sucursalId?: string
-  proveedorId: string
+  proveedorId?: string | null
+  proveedorOcasional?: PurchaseOccasionalSupplierPayload
+  guardarProveedor?: boolean
   fechaEmision?: string
   fechaRecepcion?: string
   tipoComprobante?: TipoComprobante
@@ -126,6 +172,7 @@ type CreatePurchaseOrderPayload = {
     cantidad: number
     costoUnitario: number
     porcentajeImpuesto?: number
+    afectacionIgv?: AfectacionIgv
   }>
 }
 
@@ -156,12 +203,15 @@ type CreatePurchaseReceptionPayload = {
 
 type ReturnPurchaseItemPayload = {
   lotId: string
+  detalleCompraId?: string
   target: 'DISPONIBLE' | 'RESERVADO' | 'BLOQUEADO'
   quantity: number
   observaciones?: string
 }
 
 type RegisterPurchasePaymentPayload = {
+  fondoId: string
+  idempotencyKey: string
   compraId: string
   formaPagoId: string
   monto: number
@@ -185,6 +235,7 @@ type PurchasePaymentMetrics = {
     formPaymentId: string
     formPaymentCode: string
     formPaymentName: string
+    fundName: string | null
     amount: number
     paidAt: string | null
     reference: string | null
@@ -257,60 +308,6 @@ function createHttpError(statusCode: number, message: string) {
   return error
 }
 
-// #region debug-point purchase-payment-advance-500.reporter
-function getDebugServerUrl() {
-  const value = process.env.DEBUG_SERVER_URL?.trim()
-  return value ? value.replace(/\/+$/, '') : null
-}
-
-function getDebugSessionId() {
-  const value = process.env.DEBUG_SESSION_ID?.trim()
-  return value ? value : 'session'
-}
-
-function extractErrorInfo(err: unknown) {
-  const error = err as {
-    name?: unknown
-    message?: unknown
-    stack?: unknown
-    code?: unknown
-    meta?: unknown
-    statusCode?: unknown
-  }
-
-  return {
-    name: typeof error?.name === 'string' ? error.name : null,
-    message: typeof error?.message === 'string' ? error.message : null,
-    stack: typeof error?.stack === 'string' ? error.stack : null,
-    statusCode: typeof error?.statusCode === 'number' ? error.statusCode : null,
-    prismaCode: typeof error?.code === 'string' ? error.code : null,
-    prismaMeta: error?.meta ?? null,
-  }
-}
-
-function isClosedTransactionError(err: unknown) {
-  const message = extractErrorInfo(err).message ?? ''
-  return /Transaction API error|Transaction not found|Transaction already closed|Transaction ID is invalid/i.test(
-    message,
-  )
-}
-
-function reportDebugEvent(event: string, payload: Record<string, unknown>) {
-  const debugServerUrl = getDebugServerUrl()
-  if (!debugServerUrl) return
-
-  void fetch(`${debugServerUrl}/log`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      sessionId: getDebugSessionId(),
-      event,
-      ...payload,
-    }),
-  }).catch(() => null)
-}
-// #endregion debug-point purchase-payment-advance-500.reporter
-
 function decimalToNumber(value: Prisma.Decimal | number | null | undefined) {
   if (typeof value === 'number') {
     return value
@@ -326,6 +323,166 @@ function toDecimal(value: number, fractionDigits: number) {
 function toOptionalString(value?: string | null) {
   const normalized = value?.trim()
   return normalized ? normalized : undefined
+}
+
+/// Normaliza un número de documento quitando separadores y unificando mayúsculas.
+function normalizeDocumentNumber(value?: string | null) {
+  const normalized = toOptionalString(value)
+  if (!normalized) return null
+  return normalized.replace(/[\s-]/g, '').toUpperCase()
+}
+
+/// Entrada de proveedor resuelta para una compra (registrado u ocasional).
+type PurchaseSupplierInput = {
+  mode: 'REGISTRADO' | 'OCASIONAL'
+  registeredSupplierId: string | null
+  snapshotName: string | null
+  snapshotDocumentType: TipoDocumentoIdentidad | null
+  snapshotDocumentNumber: string | null
+  saveSupplier: boolean
+}
+
+/// Resuelve la modalidad de proveedor de la compra a partir del payload.
+/// No consulta la base de datos: sólo valida combinaciones y normaliza datos.
+function resolvePurchaseSupplierInput(payload: {
+  proveedorId?: string | null
+  proveedorOcasional?: PurchaseOccasionalSupplierPayload
+  guardarProveedor?: boolean
+}): PurchaseSupplierInput {
+  const registeredSupplierId = toOptionalString(payload.proveedorId)
+
+  if (registeredSupplierId) {
+    return {
+      mode: 'REGISTRADO',
+      registeredSupplierId,
+      snapshotName: null,
+      snapshotDocumentType: null,
+      snapshotDocumentNumber: null,
+      saveSupplier: false,
+    }
+  }
+
+  const occasional = payload.proveedorOcasional ?? {}
+  const snapshotName = toOptionalString(occasional.nombre) ?? null
+  const snapshotDocumentType = occasional.tipoDocumento ?? null
+  const snapshotDocumentNumber = normalizeDocumentNumber(occasional.numeroDocumento)
+
+  if (snapshotDocumentNumber && !snapshotDocumentType) {
+    throw createHttpError(400, 'Selecciona el tipo de documento del proveedor ocasional.')
+  }
+  if (snapshotDocumentType && !snapshotDocumentNumber) {
+    throw createHttpError(400, 'Ingresa el número de documento del proveedor ocasional.')
+  }
+
+  const saveSupplier = Boolean(payload.guardarProveedor)
+  if (saveSupplier) {
+    if (!snapshotName) {
+      throw createHttpError(400, 'Ingresa la razón social para guardar el proveedor en el padrón.')
+    }
+    if (!snapshotDocumentNumber) {
+      throw createHttpError(
+        400,
+        'Ingresa el número de documento para guardar el proveedor en el padrón.',
+      )
+    }
+  }
+
+  return {
+    mode: 'OCASIONAL',
+    registeredSupplierId: null,
+    snapshotName,
+    snapshotDocumentType,
+    snapshotDocumentNumber,
+    saveSupplier,
+  }
+}
+
+type PurchaseSupplierResolution = {
+  proveedorId: string | null
+  proveedorNombre: string | null
+  proveedorTipoDocumento: TipoDocumentoIdentidad | null
+  proveedorNumeroDocumento: string | null
+  origenProveedor: OrigenProveedorCompra
+  supplierName: string
+}
+
+/// Resuelve (y si corresponde crea) el proveedor de la compra dentro de una transacción.
+/// Si el documento ya existe en la empresa reutiliza la ficha en lugar de duplicarla.
+async function resolvePurchaseSupplierForWrite(
+  tx: Prisma.TransactionClient,
+  input: PurchaseSupplierInput,
+  context: { companyId: string; userId: string },
+): Promise<PurchaseSupplierResolution> {
+  if (input.mode === 'REGISTRADO' && input.registeredSupplierId) {
+    const supplier = await tx.proveedor.findFirst({
+      where: {
+        id: input.registeredSupplierId,
+        deletedAt: null,
+        activo: true,
+        empresaId: context.companyId,
+      },
+      select: { id: true, razonSocial: true, numeroDocumento: true },
+    })
+
+    if (!supplier) {
+      throw createHttpError(404, 'El proveedor seleccionado no está disponible.')
+    }
+
+    return {
+      proveedorId: supplier.id,
+      proveedorNombre: null,
+      proveedorTipoDocumento: null,
+      proveedorNumeroDocumento: null,
+      origenProveedor: OrigenProveedorCompra.REGISTRADO,
+      supplierName: supplier.razonSocial,
+    }
+  }
+
+  let supplier: { id: string; razonSocial: string; numeroDocumento: string } | null = null
+
+  if (input.saveSupplier && input.snapshotDocumentNumber) {
+    supplier = await tx.proveedor.findFirst({
+      where: {
+        numeroDocumento: input.snapshotDocumentNumber,
+        empresaId: context.companyId,
+        deletedAt: null,
+      },
+      select: { id: true, razonSocial: true, numeroDocumento: true },
+    })
+
+    if (!supplier) {
+      try {
+        supplier = await tx.proveedor.create({
+          data: {
+            empresaId: context.companyId,
+            tipoDocumento: input.snapshotDocumentType ?? TipoDocumentoIdentidad.RUC,
+            numeroDocumento: input.snapshotDocumentNumber,
+            razonSocial: input.snapshotName ?? input.snapshotDocumentNumber,
+            activo: true,
+            createdById: context.userId,
+            updatedById: context.userId,
+          },
+          select: { id: true, razonSocial: true, numeroDocumento: true },
+        })
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+          throw createHttpError(409, 'Ya existe un proveedor con ese número de documento.')
+        }
+        throw error
+      }
+    }
+  }
+
+  return {
+    proveedorId: supplier?.id ?? null,
+    proveedorNombre: input.snapshotName,
+    proveedorTipoDocumento: input.snapshotDocumentType,
+    proveedorNumeroDocumento: input.snapshotDocumentNumber,
+    origenProveedor: supplier
+      ? OrigenProveedorCompra.REGISTRADO
+      : OrigenProveedorCompra.OCASIONAL,
+    supplierName: supplier?.razonSocial ?? input.snapshotName ?? 'Proveedor ocasional',
+  }
 }
 
 function formatDate(value: Date | null | undefined) {
@@ -408,12 +565,22 @@ function resolveLotStatus({
   return EstadoLote.ACTIVO
 }
 
-async function getAuthenticatedUserId(request: FastifyRequest) {
-  const { userId } = await requireBranchAuthContext(request)
-  return userId
+async function requirePurchaseReceptionAccess(request: FastifyRequest) {
+  await requirePermission(request, 'compras.read')
+  const ctx = await requireBranchAuthContext(request)
+  const canManagePurchases =
+    ctx.permissions.includes('*') || ctx.permissions.includes('compras.manage')
+  const isAdmin = ctx.roles.some((role) =>
+    ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role),
+  )
+  const isSupervisor = ctx.roles.includes('SUPERVISOR_BOTICA') || ctx.roles.includes('SUPERVISOR')
+  if (!(isAdmin && canManagePurchases) && !isSupervisor) {
+    throw createHttpError(403, 'No tienes permisos para registrar la recepción de compras.')
+  }
+  return ctx
 }
 
-async function buildPurchaseCodeMap() {
+export async function buildPurchaseCodeMap() {
   const now = Date.now()
   if (purchaseCodeCache && purchaseCodeCache.expiresAt > now) {
     return new Map(purchaseCodeCache.value)
@@ -558,6 +725,7 @@ async function buildPurchasePaymentMetrics(
       },
     },
     include: {
+      fondo: { include: { sucursal: { select: { nombre: true } } } },
       formaPago: {
         select: {
           id: true,
@@ -576,6 +744,9 @@ async function buildPurchasePaymentMetrics(
       formPaymentId: payment.formaPagoId,
       formPaymentCode: payment.formaPago.codigo,
       formPaymentName: payment.formaPago.nombre,
+      fundName: payment.fondo
+        ? payment.fondo.sucursal ? 'Caja chica · ' + payment.fondo.sucursal.nombre : payment.fondo.nombre
+        : null,
       amount: decimalToNumber(payment.monto),
       paidAt: formatDateTime(payment.fechaPago),
       reference: payment.referenciaExterna,
@@ -875,35 +1046,6 @@ async function ensureMovementReason(
   })
 }
 
-async function createCashMovementExpense(
-  tx: Prisma.TransactionClient,
-  payload: {
-    openingId: string
-    paymentMethodId: string
-    amount: number
-    paymentId: string
-    supplierName: string
-    paymentMethodName: string
-    userId: string
-  },
-) {
-  return tx.movimientoCaja.create({
-    data: {
-      aperturaCajaId: payload.openingId,
-      formaPagoId: payload.paymentMethodId,
-      tipo: TipoMovimientoCaja.EGRESO,
-      operacion: OperacionCaja.EGRESO,
-      monto: toDecimal(payload.amount, 2),
-      referencia: toOptionalString(payload.paymentId),
-      observaciones: toOptionalString(
-        `Pago a proveedor · ${payload.supplierName} · ${payload.paymentMethodName}`,
-      ),
-      createdById: payload.userId,
-      updatedById: payload.userId,
-    },
-  })
-}
-
 async function createPurchasePaymentAuditEntry(
   tx: Prisma.TransactionClient,
   payload: {
@@ -951,16 +1093,15 @@ async function updatePurchaseReceiptStatus(
         where: {
           deletedAt: null,
         },
-        select: {
-          stockInicial: true,
-        },
+        select: receiptLotSelect,
       },
+      movimientosInventario: receiptMovements,
     },
   })
 
   const receiptProgress = details.map((detail) => {
     const orderedUnits = decimalToNumber(detail.cantidad)
-    const receivedUnits = detail.lotes.reduce(
+    const receivedUnits = receivedLots(detail).reduce(
       (sum, lot) => sum + decimalToNumber(lot.stockInicial),
       0,
     )
@@ -1016,15 +1157,14 @@ function mapPurchaseOrder(
   const receivedUnits = purchase.detalles.reduce(
     (sum, detail) =>
       sum +
-      detail.lotes.reduce((detailSum, lot) => detailSum + decimalToNumber(lot.stockInicial), 0),
+      receivedLots(detail).reduce((detailSum, lot) => detailSum + decimalToNumber(lot.stockInicial), 0),
     0,
   )
   const receivedAmount = Number(
     purchase.detalles
       .reduce((sum, detail) => {
-        const unitCost = decimalToNumber(detail.costoUnitario)
-        const lineAmount = detail.lotes.reduce(
-          (detailSum, lot) => detailSum + decimalToNumber(lot.stockInicial) * unitCost,
+        const lineAmount = receivedLots(detail).reduce(
+          (detailSum, lot) => detailSum + decimalToNumber(lot.stockInicial) * decimalToNumber(lot.receiptCost),
           0,
         )
         return sum + lineAmount
@@ -1036,8 +1176,11 @@ function mapPurchaseOrder(
     id: purchase.id,
     code,
     supplierId: purchase.proveedorId,
-    supplierName: purchase.proveedor.razonSocial,
-    supplierDocument: purchase.proveedor.numeroDocumento,
+    supplierName:
+      purchase.proveedor?.razonSocial ?? purchase.proveedorNombre ?? 'Proveedor ocasional',
+    supplierDocument:
+      purchase.proveedor?.numeroDocumento ?? purchase.proveedorNumeroDocumento ?? null,
+    supplierOrigin: purchase.origenProveedor,
     branchId: purchase.sucursalId,
     branchName: purchase.sucursal.nombre,
     buyerId: purchase.usuarioResponsableId,
@@ -1072,7 +1215,7 @@ function mapPurchaseReceipts(
   return purchases.flatMap((purchase) =>
     purchase.detalles.map((detail) => {
       const orderedUnits = decimalToNumber(detail.cantidad)
-      const receivedUnits = detail.lotes.reduce(
+      const receivedUnits = receivedLots(detail).reduce(
         (sum, lot) => sum + decimalToNumber(lot.stockInicial),
         0,
       )
@@ -1085,7 +1228,7 @@ function mapPurchaseReceipts(
       const pendingPresentationQuantity = presentationFactor
         ? Number(((orderedUnits - receivedUnits) / presentationFactor).toFixed(4))
         : null
-      const latestLot = [...detail.lotes].sort(
+      const latestLot = [...receivedLots(detail)].sort(
         (left, right) => right.createdAt.getTime() - left.createdAt.getTime(),
       )[0]
       const returnedUnits = returnMetrics.detailReturnedUnitsMap.get(detail.id) ?? 0
@@ -1098,7 +1241,8 @@ function mapPurchaseReceipts(
           codeMap.get(purchase.id) ?? `CMP-${purchase.id.slice(0, 6).toUpperCase()}`,
         productId: detail.productoId,
         productName: detail.producto.nombre,
-        supplierName: purchase.proveedor.razonSocial,
+        supplierName:
+          purchase.proveedor?.razonSocial ?? purchase.proveedorNombre ?? 'Proveedor ocasional',
         receivedAt:
           formatDateTime(latestLot?.createdAt) ??
           formatDateTime(purchase.fechaRecepcion) ??
@@ -1242,6 +1386,7 @@ export async function getPurchaseDashboard(
         formPaymentId: payment.formPaymentId,
         formPaymentCode: payment.formPaymentCode,
         formPaymentName: payment.formPaymentName,
+        fundName: payment.fundName,
         amount: payment.amount,
         paidAt: payment.paidAt,
         reference: payment.reference,
@@ -1357,7 +1502,9 @@ export async function getPurchaseDashboard(
           .reduce((sum, order) => sum + order.adjustedPendingAmount, 0)
           .toFixed(2),
       ),
-      supplierCount: new Set(filteredOrders.map((order) => order.supplierId)).size,
+      supplierCount: new Set(
+        filteredOrders.map((order) => order.supplierId).filter(Boolean),
+      ).size,
     },
     orders: filteredOrders.map(({ itemNames, ...order }) => order),
     receipts: filteredReceipts,
@@ -1371,12 +1518,21 @@ export async function createPurchaseOrder(
   payload: CreatePurchaseOrderPayload,
   request: FastifyRequest,
 ) {
+  await requirePermission(request, 'compras.manage')
+  await requireFundsAccess(request, true)
   const { userId, branchId, companyId } = await requireBranchAuthContext(request)
   const targetBranchId = payload.sucursalId ?? branchId
 
   if (payload.sucursalId && payload.sucursalId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para crear compras en otra sucursal.')
   }
+
+  const supplierInput = resolvePurchaseSupplierInput(payload)
+  if (supplierInput.saveSupplier) {
+    // Guardar la ficha del proveedor requiere además el permiso del padrón.
+    await requirePermission(request, 'proveedores.manage')
+  }
+
   const emissionDate = payload.fechaEmision
     ? new Date(`${payload.fechaEmision}T00:00:00`)
     : new Date()
@@ -1412,18 +1568,10 @@ export async function createPurchaseOrder(
     throw createHttpError(400, 'No repitas el mismo producto dentro de la misma orden.')
   }
 
-  const [branch, supplier, responsibleUser, products] = await Promise.all([
+  const [branch, responsibleUser, products] = await Promise.all([
     prisma.sucursal.findFirst({
       where: {
         id: targetBranchId,
-        deletedAt: null,
-        activo: true,
-        empresaId: companyId,
-      },
-    }),
-    prisma.proveedor.findFirst({
-      where: {
-        id: payload.proveedorId,
         deletedAt: null,
         activo: true,
         empresaId: companyId,
@@ -1487,10 +1635,6 @@ export async function createPurchaseOrder(
     throw createHttpError(404, 'La sucursal seleccionada no está disponible.')
   }
 
-  if (!supplier) {
-    throw createHttpError(404, 'El proveedor seleccionado no está disponible.')
-  }
-
   if (!responsibleUser) {
     throw createHttpError(404, 'El usuario responsable no está disponible.')
   }
@@ -1507,7 +1651,7 @@ export async function createPurchaseOrder(
   const lineItems = payload.items.map((item) => {
     const requestedQuantity = Number(item.cantidad)
     const requestedUnitCost = Number(item.costoUnitario)
-    const taxRate = Number(item.porcentajeImpuesto ?? 0)
+    const { afectacionIgv, taxRate } = resolvePurchaseLineTaxation(item)
     const product = productMap.get(item.productoId)!
 
     if (!Number.isFinite(requestedQuantity) || requestedQuantity <= 0) {
@@ -1522,13 +1666,6 @@ export async function createPurchaseOrder(
       throw createHttpError(
         400,
         'El costo unitario de cada línea debe ser mayor o igual a 0.',
-      )
-    }
-
-    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
-      throw createHttpError(
-        400,
-        'El porcentaje de impuesto debe estar entre 0 y 100.',
       )
     }
 
@@ -1566,7 +1703,7 @@ export async function createPurchaseOrder(
     }
 
     const baseAmount = quantity * unitCost
-    const taxAmount = baseAmount * (taxRate / 100)
+    const taxAmount = calculatePurchaseLineTaxAmount(baseAmount, afectacionIgv, taxRate)
     const totalAmount = baseAmount + taxAmount
 
     return {
@@ -1574,6 +1711,7 @@ export async function createPurchaseOrder(
       cantidad: quantity,
       costoUnitario: unitCost,
       requestedUnitCost,
+      afectacionIgv,
       porcentajeImpuesto: taxRate,
       subtotal: baseAmount,
       impuestoTotal: taxAmount,
@@ -1592,11 +1730,20 @@ export async function createPurchaseOrder(
   const impuestoTotal = lineItems.reduce((sum, item) => sum + item.impuestoTotal, 0)
   const total = lineItems.reduce((sum, item) => sum + item.total, 0)
 
-  const createdPurchase = await prisma.$transaction(async (tx) =>
-    tx.compra.create({
+  const { createdPurchase, supplier } = await prisma.$transaction(async (tx) => {
+    const resolvedSupplier = await resolvePurchaseSupplierForWrite(tx, supplierInput, {
+      companyId,
+      userId,
+    })
+
+    const purchase = await tx.compra.create({
       data: {
         sucursalId: targetBranchId,
-        proveedorId: payload.proveedorId,
+        proveedorId: resolvedSupplier.proveedorId,
+        proveedorNombre: resolvedSupplier.proveedorNombre ?? undefined,
+        proveedorTipoDocumento: resolvedSupplier.proveedorTipoDocumento ?? undefined,
+        proveedorNumeroDocumento: resolvedSupplier.proveedorNumeroDocumento ?? undefined,
+        origenProveedor: resolvedSupplier.origenProveedor,
         usuarioResponsableId: userId,
         fechaEmision: emissionDate,
         fechaRecepcion: expectedReceptionDate ?? undefined,
@@ -1627,6 +1774,7 @@ export async function createPurchaseOrder(
             factorPresentacion: Math.trunc(item.presentation.factor),
             costoUnitario: toDecimal(item.costoUnitario, 6),
             descuentoTotal: toDecimal(0, 2),
+            afectacionIgv: item.afectacionIgv,
             porcentajeImpuesto: toDecimal(item.porcentajeImpuesto, 4),
             impuestoTotal: toDecimal(item.impuestoTotal, 2),
             subtotal: toDecimal(item.subtotal, 2),
@@ -1643,7 +1791,9 @@ export async function createPurchaseOrder(
         fechaRecepcion: true,
       },
     })
-  )
+
+    return { createdPurchase: purchase, supplier: resolvedSupplier }
+  })
 
   invalidatePurchaseCodeCache()
   const purchaseCodeMap = await buildPurchaseCodeMap()
@@ -1657,7 +1807,8 @@ export async function createPurchaseOrder(
     item: {
       id: createdPurchase.id,
       code: purchaseCode,
-      supplierName: supplier.razonSocial,
+      supplierName: supplier.supplierName,
+      supplierOrigin: supplier.origenProveedor,
       branchName: branch.nombre,
       buyerName: formatFullName(responsibleUser),
       createdAt: formatDate(createdPurchase.fechaEmision),
@@ -1677,6 +1828,7 @@ export async function createPurchaseOrder(
           ? item.costoUnitario
           : item.requestedUnitCost,
       taxRate: item.porcentajeImpuesto,
+      afectacionIgv: item.afectacionIgv,
       total: Number(item.total.toFixed(2)),
     })),
   }
@@ -1687,6 +1839,8 @@ export async function updatePurchaseOrder(
   payload: UpdatePurchaseOrderPayload,
   request: FastifyRequest,
 ) {
+  await requirePermission(request, 'compras.manage')
+  await requireFundsAccess(request, true)
   const { userId, branchId, companyId } = await requireBranchAuthContext(request)
 
   if (!payload.items.length) {
@@ -1772,17 +1926,23 @@ export async function updatePurchaseOrder(
     )
   }
 
-  const targetSupplierId = payload.proveedorId ?? currentOrder.proveedorId
+  // El proveedor sólo se recalcula si el payload lo informa explícitamente;
+  // de lo contrario se conservan los datos actuales de la compra.
+  const supplierTouched =
+    payload.proveedorId !== undefined ||
+    payload.proveedorOcasional !== undefined ||
+    payload.guardarProveedor !== undefined
 
-  const [supplier, responsibleUser, products] = await Promise.all([
-    prisma.proveedor.findFirst({
-      where: {
-        id: targetSupplierId,
-        deletedAt: null,
-        activo: true,
-        empresaId: companyId,
-      },
-    }),
+  let supplierInput: PurchaseSupplierInput | null = null
+  if (supplierTouched) {
+    supplierInput = resolvePurchaseSupplierInput(payload)
+    if (supplierInput.saveSupplier) {
+      // Guardar la ficha del proveedor requiere además el permiso del padrón.
+      await requirePermission(request, 'proveedores.manage')
+    }
+  }
+
+  const [responsibleUser, products] = await Promise.all([
     prisma.usuario.findFirst({
       where: {
         id: userId,
@@ -1837,10 +1997,6 @@ export async function updatePurchaseOrder(
     }),
   ])
 
-  if (!supplier) {
-    throw createHttpError(404, 'El proveedor seleccionado no está disponible.')
-  }
-
   if (!responsibleUser) {
     throw createHttpError(404, 'El usuario responsable no está disponible.')
   }
@@ -1857,7 +2013,7 @@ export async function updatePurchaseOrder(
   const lineItems = payload.items.map((item) => {
     const requestedQuantity = Number(item.cantidad)
     const requestedUnitCost = Number(item.costoUnitario)
-    const taxRate = Number(item.porcentajeImpuesto ?? 0)
+    const { afectacionIgv, taxRate } = resolvePurchaseLineTaxation(item)
     const product = productMap.get(item.productoId)!
 
     if (!Number.isFinite(requestedQuantity) || requestedQuantity <= 0) {
@@ -1872,13 +2028,6 @@ export async function updatePurchaseOrder(
       throw createHttpError(
         400,
         'El costo unitario de cada línea debe ser mayor o igual a 0.',
-      )
-    }
-
-    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
-      throw createHttpError(
-        400,
-        'El porcentaje de impuesto debe estar entre 0 y 100.',
       )
     }
 
@@ -1916,7 +2065,7 @@ export async function updatePurchaseOrder(
     }
 
     const baseAmount = quantity * unitCost
-    const taxAmount = baseAmount * (taxRate / 100)
+    const taxAmount = calculatePurchaseLineTaxAmount(baseAmount, afectacionIgv, taxRate)
     const totalAmount = baseAmount + taxAmount
 
     return {
@@ -1924,6 +2073,7 @@ export async function updatePurchaseOrder(
       cantidad: quantity,
       costoUnitario: unitCost,
       requestedUnitCost,
+      afectacionIgv,
       porcentajeImpuesto: taxRate,
       subtotal: baseAmount,
       impuestoTotal: taxAmount,
@@ -1972,6 +2122,9 @@ export async function updatePurchaseOrder(
 
   const previousSnapshot = {
     proveedorId: currentOrder.proveedorId,
+    proveedorNombre: currentOrder.proveedorNombre,
+    proveedorNumeroDocumento: currentOrder.proveedorNumeroDocumento,
+    origenProveedor: currentOrder.origenProveedor,
     fechaEmision: currentOrder.fechaEmision.toISOString().slice(0, 10),
     fechaRecepcion: currentOrder.fechaRecepcion
       ? currentOrder.fechaRecepcion.toISOString().slice(0, 10)
@@ -1991,22 +2144,41 @@ export async function updatePurchaseOrder(
       presentationName: det.presentacion?.nombre ?? null,
       costoUnitario: Number(det.costoUnitario),
       porcentajeImpuesto: Number(det.porcentajeImpuesto ?? 0),
+      afectacionIgv: det.afectacionIgv,
       subtotal: Number(det.subtotal),
       impuestoTotal: Number(det.impuestoTotal),
       total: Number(det.total),
     })),
   }
 
-  const updatedPurchase = await prisma.$transaction(async (tx) => {
+  const { updatedPurchase, supplier } = await prisma.$transaction(async (tx) => {
+    const resolvedSupplier = supplierInput
+      ? await resolvePurchaseSupplierForWrite(tx, supplierInput, { companyId, userId })
+      : {
+          proveedorId: currentOrder.proveedorId,
+          proveedorNombre: currentOrder.proveedorNombre,
+          proveedorTipoDocumento: currentOrder.proveedorTipoDocumento,
+          proveedorNumeroDocumento: currentOrder.proveedorNumeroDocumento,
+          origenProveedor: currentOrder.origenProveedor,
+          supplierName:
+            currentOrder.proveedor?.razonSocial ??
+            currentOrder.proveedorNombre ??
+            'Proveedor ocasional',
+        }
+
     await tx.detalleCompra.updateMany({
       where: { compraId: currentOrder.id, deletedAt: null },
       data: { deletedAt: new Date(), updatedById: userId },
     })
 
-    return tx.compra.update({
+    const purchase = await tx.compra.update({
       where: { id: currentOrder.id },
       data: {
-        proveedorId: targetSupplierId,
+        proveedorId: resolvedSupplier.proveedorId,
+        proveedorNombre: resolvedSupplier.proveedorNombre,
+        proveedorTipoDocumento: resolvedSupplier.proveedorTipoDocumento,
+        proveedorNumeroDocumento: resolvedSupplier.proveedorNumeroDocumento,
+        origenProveedor: resolvedSupplier.origenProveedor,
         fechaEmision: emissionDate,
         fechaRecepcion: expectedReceptionDate ?? undefined,
         tipoComprobante: payload.tipoComprobante ?? currentOrder.tipoComprobante ?? undefined,
@@ -2039,6 +2211,7 @@ export async function updatePurchaseOrder(
             factorPresentacion: Math.trunc(item.presentation.factor),
             costoUnitario: toDecimal(item.costoUnitario, 6),
             descuentoTotal: toDecimal(0, 2),
+            afectacionIgv: item.afectacionIgv,
             porcentajeImpuesto: toDecimal(item.porcentajeImpuesto, 4),
             impuestoTotal: toDecimal(item.impuestoTotal, 2),
             subtotal: toDecimal(item.subtotal, 2),
@@ -2055,6 +2228,8 @@ export async function updatePurchaseOrder(
         fechaRecepcion: true,
       },
     })
+
+    return { updatedPurchase: purchase, supplier: resolvedSupplier }
   })
 
   await prisma.$transaction(async (tx) => {
@@ -2085,7 +2260,10 @@ export async function updatePurchaseOrder(
         fechaEvento: new Date(),
         valorAnterior: previousSnapshot as unknown as Prisma.InputJsonValue,
         valorNuevo: {
-          proveedorId: targetSupplierId,
+          proveedorId: supplier.proveedorId,
+          proveedorNombre: supplier.proveedorNombre,
+          proveedorNumeroDocumento: supplier.proveedorNumeroDocumento,
+          origenProveedor: supplier.origenProveedor,
           fechaEmision: emissionDate.toISOString().slice(0, 10),
           fechaRecepcion: expectedReceptionDate
             ? expectedReceptionDate.toISOString().slice(0, 10)
@@ -2105,6 +2283,7 @@ export async function updatePurchaseOrder(
             presentationName: item.presentation.name,
             costoUnitario: item.requestedUnitCost,
             porcentajeImpuesto: item.porcentajeImpuesto,
+            afectacionIgv: item.afectacionIgv,
             subtotal: Number(item.subtotal.toFixed(2)),
             impuestoTotal: Number(item.impuestoTotal.toFixed(2)),
             total: Number(item.total.toFixed(2)),
@@ -2130,7 +2309,8 @@ export async function updatePurchaseOrder(
     item: {
       id: updatedPurchase.id,
       code: purchaseCode,
-      supplierName: supplier.razonSocial,
+      supplierName: supplier.supplierName,
+      supplierOrigin: supplier.origenProveedor,
       branchName: currentOrder.sucursal?.nombre ?? '',
       buyerName: formatFullName(responsibleUser),
       createdAt: formatDate(updatedPurchase.fechaEmision),
@@ -2150,6 +2330,7 @@ export async function updatePurchaseOrder(
           ? item.costoUnitario
           : item.requestedUnitCost,
       taxRate: item.porcentajeImpuesto,
+      afectacionIgv: item.afectacionIgv,
       total: Number(item.total.toFixed(2)),
     })),
   }
@@ -2159,468 +2340,85 @@ export async function registerPurchasePayment(
   payload: RegisterPurchasePaymentPayload,
   request: FastifyRequest,
 ) {
+  const ctx = await requireFundsAccess(request, true)
   await requirePermission(request, 'compras.manage')
-  const { userId, branchId } = await requireBranchAuthContext(request)
-  const amount = Number(payload.monto)
-  const paymentDate = payload.fechaPago
-    ? new Date(`${payload.fechaPago}T00:00:00`)
-    : new Date()
-  const requestId =
-    typeof request === 'object' &&
-    request !== null &&
-    'id' in request &&
-    typeof (request as { id?: unknown }).id === 'string'
-      ? (request as { id: string }).id
-      : null
-  const isDev = (process.env.NODE_ENV ?? 'development') !== 'production'
-  const exposeErrors = isDev || process.env.DEBUG_EXPOSE_ERRORS?.trim().toLowerCase() === 'true'
-
-  function rethrowStepError(step: string, err: unknown): never {
-    const info = extractErrorInfo(err)
-    reportDebugEvent('purchase.payment.step.error', {
-      requestId,
-      purchaseId: payload.compraId,
-      step,
-      error: info,
-    })
-
-    if (!exposeErrors) {
-      throw err
-    }
-
-    const wrapped = createHttpError(
-      500,
-      `Fallo en ${step}: ${info.message ?? 'Ocurrió un error inesperado.'}`,
-    ) as Error & { statusCode: number; stack?: string }
-    wrapped.stack = info.stack ?? wrapped.stack
-    throw wrapped
+  if (!Number.isFinite(payload.monto) || payload.monto <= 0 ||
+      Math.abs(payload.monto * 100 - Math.round(payload.monto * 100)) > 0.001) {
+    throw createHttpError(400, 'El pago debe ser mayor a cero y admitir hasta dos decimales.')
   }
+  const amount = new Prisma.Decimal(payload.monto.toFixed(2))
+  const paymentDate = payload.fechaPago ? new Date(payload.fechaPago + 'T00:00:00-05:00') : new Date()
+  if (Number.isNaN(paymentDate.getTime())) throw createHttpError(400, 'La fecha del pago no es válida.')
 
-  // #region debug-point purchase-payment-advance-500.register-payment.start
-  reportDebugEvent('purchase.payment.start', {
-    purchaseId: payload.compraId,
-    formPaymentId: payload.formaPagoId,
-    amount,
-    userId,
-    branchId,
-    paymentDate: paymentDate.toISOString(),
-    requestId,
-  })
-  // #endregion debug-point purchase-payment-advance-500.register-payment.start
-
-  if (!Number.isFinite(amount) || amount <= 0) {
-    throw createHttpError(400, 'El monto del pago debe ser mayor a 0.')
-  }
-
-  if (Number.isNaN(paymentDate.getTime())) {
-    throw createHttpError(400, 'La fecha del pago no es válida.')
-  }
-
-  try {
-    await ensureDefaultPaymentMethods(prisma, userId)
-  } catch (err) {
-    rethrowStepError('ensureDefaultPaymentMethods', err)
-  }
-
-  const pendingOpening = await prisma.aperturaCaja.findFirst({
-    where: {
-      deletedAt: null,
-      estado: EstadoAperturaCaja.ABIERTA,
-      usuarioId: userId,
-      caja: {
-        deletedAt: null,
-        sucursalId: branchId,
-      },
-    },
-    select: {
-      id: true,
-      fechaApertura: true,
-      cierrePendiente: true,
-    },
-  })
-
-  if (pendingOpening) {
-    const now = new Date()
-    const closePending =
-      pendingOpening.cierrePendiente || !isSameDateInTimeZone(pendingOpening.fechaApertura, now)
-
-    if (closePending) {
-      if (!pendingOpening.cierrePendiente) {
-        await prisma.aperturaCaja.update({
-          where: { id: pendingOpening.id },
-          data: {
-            cierrePendiente: true,
-            updatedById: userId,
-          },
-        })
+  return runFundsTransaction(async (tx) => {
+    const previous = await tx.compraPago.findUnique({ where: { idempotencyKey: payload.idempotencyKey } })
+    if (previous) {
+      if (previous.compraId !== payload.compraId || previous.fondoId !== payload.fondoId ||
+          previous.formaPagoId !== payload.formaPagoId || !previous.monto.equals(amount) ||
+          previous.createdById !== ctx.userId ||
+          previous.referenciaExterna !== (toOptionalString(payload.referenciaExterna) ?? null) ||
+          previous.observaciones !== (toOptionalString(payload.observaciones) ?? null) ||
+          (payload.fechaPago && previous.fechaPago.toISOString().slice(0, 10) !== payload.fechaPago)) {
+        throw createHttpError(409, 'La solicitud de pago ya se utilizó con otros datos.')
       }
-
-      const openingDateLabel = formatDateInTimeZone(pendingOpening.fechaApertura)
-      throw createHttpError(
-        409,
-        [
-          `Caja pendiente de cierre desde el ${openingDateLabel}.`,
-          'Cierra la caja del día anterior para continuar registrando pagos.',
-        ].join('\n\n'),
-      )
+      return { item: { id: previous.id, purchaseId: previous.compraId } }
     }
-  }
-
-  const [purchase, paymentMethod, opening] = await Promise.all([
-    prisma.compra.findFirst({
-      where: {
-        id: payload.compraId,
-        deletedAt: null,
-      },
-      include: {
-        proveedor: {
-          select: {
-            razonSocial: true,
-          },
-        },
-      },
-    }),
-    prisma.formaPago.findFirst({
-      where: {
-        id: payload.formaPagoId,
-        deletedAt: null,
-        activo: true,
-      },
-    }),
-    prisma.aperturaCaja.findFirst({
-      where: {
-        deletedAt: null,
-        estado: EstadoAperturaCaja.ABIERTA,
-        usuarioId: userId,
-        caja: {
-          deletedAt: null,
-          sucursalId: branchId,
-        },
-      },
-      select: {
-        id: true,
-        montoAperturaEfectivo: true,
-      },
-    }),
-  ])
-
-  reportDebugEvent('purchase.payment.loaded', {
-    purchaseId: payload.compraId,
-    purchaseFound: Boolean(purchase),
-    purchaseStatus: purchase?.estado ?? null,
-    purchaseBranchId: purchase?.sucursalId ?? null,
-    paymentMethodFound: Boolean(paymentMethod),
-    paymentMethodId: paymentMethod?.id ?? null,
-    paymentMethodCode: paymentMethod?.codigo ?? null,
-    openingFound: Boolean(opening),
-    openingId: opening?.id ?? null,
-  })
-
-  if (!purchase) {
-    throw createHttpError(404, 'La compra seleccionada no está disponible.')
-  }
-
-  if (purchase.sucursalId !== branchId) {
-    throw createHttpError(403, 'No tienes permisos para registrar pagos en compras de otra sucursal.')
-  }
-
-  if (
-    purchase.estado === EstadoCompra.BORRADOR ||
-    purchase.estado === EstadoCompra.ANULADA
-  ) {
-    throw createHttpError(
-      400,
-      'Solo puedes registrar pagos en compras activas o ya recibidas.',
-    )
-  }
-
-  if (!paymentMethod) {
-    throw createHttpError(404, 'La forma de pago seleccionada no está disponible.')
-  }
-
-  if (paymentMethod.requiereReferencia && !toOptionalString(payload.referenciaExterna)) {
-    throw createHttpError(
-      400,
-      'La forma de pago seleccionada requiere una referencia externa.',
-    )
-  }
-
-  const isCashPayment = paymentMethod.codigo === CodigoFormaPago.EFECTIVO
-
-  let effectiveOpening = opening
-  if (isCashPayment && !effectiveOpening) {
-    throw createHttpError(
-      409,
-      [
-        'No existe una caja activa para registrar este pago en efectivo.',
-        'Abra la Caja de la sesión y luego intente nuevamente.',
-      ].join('\n\n'),
-    )
-  }
-  if (!isCashPayment && !effectiveOpening) {
-    effectiveOpening =
-      (await prisma.aperturaCaja.findFirst({
-        where: {
-          sucursalId: branchId,
-          deletedAt: null,
-          estado: EstadoAperturaCaja.ABIERTA,
-          cierrePendiente: false,
-        },
-        orderBy: { fechaApertura: 'desc' },
-      })) ?? null
-  }
-
-  if (!effectiveOpening) {
-    throw createHttpError(
-      409,
-      [
-        'No existe una caja abierta para registrar este pago.',
-        'Abra la Caja de la sesión y luego intente nuevamente.',
-      ].join('\n\n'),
-    )
-  }
-
-  reportDebugEvent('purchase.payment.opening', {
-    purchaseId: purchase.id,
-    openingId: effectiveOpening.id,
-    openingCashAmount: decimalToNumber(effectiveOpening.montoAperturaEfectivo),
-    isCashPayment,
-    paymentMethodCode: paymentMethod.codigo,
-  })
-
-  const cashScopeOr = [{ formaPagoId: null }, { formaPago: { codigo: CodigoFormaPago.EFECTIVO } }]
-  const movementCashScope = isCashPayment ? { OR: cashScopeOr } : { formaPagoId: paymentMethod.id }
-
-  const [incomeAggregate, expenseAggregate] = await Promise.all([
-    prisma.movimientoCaja.aggregate({
-      where: {
-        deletedAt: null,
-        aperturaCajaId: effectiveOpening.id,
-        ...movementCashScope,
-        tipo: {
-          notIn: [TipoMovimientoCaja.APERTURA, TipoMovimientoCaja.CIERRE],
-        },
-        operacion: OperacionCaja.INGRESO,
-      },
-      _sum: {
-        monto: true,
-      },
-    }),
-    prisma.movimientoCaja.aggregate({
-      where: {
-        deletedAt: null,
-        aperturaCajaId: effectiveOpening.id,
-        ...movementCashScope,
-        tipo: {
-          notIn: [TipoMovimientoCaja.APERTURA, TipoMovimientoCaja.CIERRE],
-        },
-        operacion: OperacionCaja.EGRESO,
-      },
-      _sum: {
-        monto: true,
-      },
-    }),
-  ])
-
-  const availableCash = Number(
-    (
-      (isCashPayment ? decimalToNumber(effectiveOpening.montoAperturaEfectivo) : 0) +
-      decimalToNumber(incomeAggregate._sum?.monto) -
-      decimalToNumber(expenseAggregate._sum?.monto)
-    ).toFixed(2),
-  )
-  const outstandingAmount = decimalToNumber(purchase.saldoPendiente)
-
-  reportDebugEvent('purchase.payment.balances', {
-    purchaseId: purchase.id,
-    isCashPayment,
-    availableCash,
-    outstandingAmount,
-    amount,
-  })
-
-  if (amount - outstandingAmount > 0.0001) {
-    throw createHttpError(400, 'El pago supera el saldo pendiente de la compra.')
-  }
-
-  if (isCashPayment && availableCash + 0.0001 < amount) {
-    const missingCash = Number(Math.max(0, amount - availableCash).toFixed(2))
-    throw createHttpError(
-      409,
-      [
-        'La caja activa no cuenta con saldo suficiente para registrar este pago en efectivo.',
-        `Saldo disponible en efectivo: S/${availableCash.toFixed(2)}`,
-        `Monto requerido: S/${amount.toFixed(2)}`,
-        `Faltante: S/${missingCash.toFixed(2)}`,
-        'Registra un ingreso en efectivo y luego completa el pago al proveedor.',
-      ].join('\n\n'),
-    )
-  }
-
-  let result: {
-    id: string
-    purchaseId: string
-    supplierName: string
-    formPaymentId: string
-    formPaymentCode: string
-    formPaymentName: string
-    amount: number
-    paidAt: string | null
-    reference: string | null
-    observations: string | null
-    outstandingAmount: number
-  }
-  try {
-    result = await prisma.$transaction(
-      async (tx) => {
-        await tx.$queryRaw(
-          Prisma.sql`SELECT id FROM "public"."compras" WHERE id = ${purchase.id}::uuid FOR UPDATE`,
-        ).catch((err) => rethrowStepError('lockPurchase', err))
-
-        await tx.$queryRaw(
-          Prisma.sql`SELECT id FROM "public"."apertura_caja" WHERE id = ${effectiveOpening.id}::uuid FOR UPDATE`,
-        ).catch((err) => rethrowStepError('lockCashOpening', err))
-
-        const currentPurchase = await tx.compra
-          .findFirst({
-            where: {
-              id: purchase.id,
-              deletedAt: null,
-            },
-            select: {
-              id: true,
-              saldoPendiente: true,
-            },
-          })
-          .catch((err) => rethrowStepError('reloadPurchaseForPayment', err))
-
-        if (!currentPurchase) {
-          throw createHttpError(404, 'La compra seleccionada ya no está disponible.')
-        }
-
-        const currentOutstandingAmount = decimalToNumber(currentPurchase.saldoPendiente)
-
-        if (amount - currentOutstandingAmount > 0.0001) {
-          throw createHttpError(
-            409,
-            'El saldo pendiente de la compra cambió antes de registrar el pago. Recarga la compra e intenta nuevamente.',
-          )
-        }
-
-        const payment = await tx.compraPago
-          .create({
-          data: {
-            compraId: purchase.id,
-            formaPagoId: paymentMethod.id,
-            monto: toDecimal(amount, 2),
-            fechaPago: paymentDate,
-            referenciaExterna: toOptionalString(payload.referenciaExterna),
-            observaciones: toOptionalString(payload.observaciones),
-            createdById: userId,
-            updatedById: userId,
-          },
-        })
-          .catch((err) => rethrowStepError('createPurchasePayment', err))
-
-        const nextOutstandingAmount = Number(
-          Math.max(0, currentOutstandingAmount - amount).toFixed(2),
-        )
-        const nextFinancialStatus =
-          nextOutstandingAmount <= 0
-            ? EstadoCompraFinanciero.PAGADA
-            : EstadoCompraFinanciero.PAGO_PARCIAL
-
-        await tx.compra
-          .update({
-          where: {
-            id: purchase.id,
-          },
-          data: {
-            saldoPendiente: toDecimal(nextOutstandingAmount, 2),
-            estadoFinanciero: nextFinancialStatus,
-            updatedById: userId,
-          },
-        })
-          .catch((err) => rethrowStepError('updatePurchaseFinancialState', err))
-
-        const cashMovement = await createCashMovementExpense(tx, {
-          openingId: effectiveOpening.id,
-          paymentMethodId: paymentMethod.id,
-          amount,
-          paymentId: payment.id,
-          supplierName: purchase.proveedor.razonSocial,
-          paymentMethodName: paymentMethod.nombre,
-          userId,
-        }).catch((err) => rethrowStepError('createCashMovementExpense', err))
-
-        await tx.egreso
-          .create({
-          data: {
-            movimientoCajaId: cashMovement.id,
-            concepto: 'Pago a proveedor',
-            referencia: toOptionalString(payment.id),
-            observaciones: toOptionalString(payload.observaciones),
-            createdById: userId,
-            updatedById: userId,
-          },
-        })
-          .catch((err) => rethrowStepError('createCashExpenseRecord', err))
-
-        await createPurchasePaymentAuditEntry(tx, {
-          userId,
-          paymentId: payment.id,
-          purchaseId: purchase.id,
-          amount,
-          outstandingAmount: nextOutstandingAmount,
-          request,
-        }).catch((err) => rethrowStepError('createPurchasePaymentAudit', err))
-
-        return {
-          id: payment.id,
-          purchaseId: purchase.id,
-          supplierName: purchase.proveedor.razonSocial,
-          formPaymentId: paymentMethod.id,
-          formPaymentCode: paymentMethod.codigo,
-          formPaymentName: paymentMethod.nombre,
-          amount,
-          paidAt: formatDateTime(payment.fechaPago),
-          reference: payment.referenciaExterna,
-          observations: payment.observaciones,
-          outstandingAmount: nextOutstandingAmount,
-        }
-      },
-      {
-        maxWait: 15_000,
-        timeout: 45_000,
-        isolationLevel: 'Serializable',
-      },
-    )
-
-    // #region debug-point purchase-payment-advance-500.register-payment.success
-    reportDebugEvent('purchase.payment.success', {
-      purchaseId: payload.compraId,
-      amount,
-      result,
+    const purchase = await tx.compra.findFirst({
+      where: { id: payload.compraId, deletedAt: null,
+        sucursal: { empresaId: ctx.companyId, activo: true, deletedAt: null } },
+      include: { proveedor: { select: { razonSocial: true } } },
     })
-    // #endregion debug-point purchase-payment-advance-500.register-payment.success
-  } catch (err) {
-    // #region debug-point purchase-payment-advance-500.register-payment.error
-    reportDebugEvent('purchase.payment.error', {
-      purchaseId: payload.compraId,
-      amount,
-      error: extractErrorInfo(err),
-    })
-    // #endregion debug-point purchase-payment-advance-500.register-payment.error
-    if (isClosedTransactionError(err)) {
-      throw createHttpError(
-        500,
-        'No fue posible registrar el pago al proveedor. La operación se canceló antes de completarse y no se guardó ningún cambio. Intenta nuevamente.',
-      )
+    if (!purchase) throw createHttpError(404, 'La compra no está disponible en esta empresa.')
+    if (purchase.estado === EstadoCompra.BORRADOR || purchase.estado === EstadoCompra.ANULADA) {
+      throw createHttpError(400, 'Solo puedes registrar pagos en compras activas o recibidas.')
     }
-    throw err
-  }
-
-  return { item: result }
+    const fund = await tx.fondo.findFirst({
+      where: { id: payload.fondoId, empresaId: ctx.companyId,
+        OR: [{ sucursalId: null }, { sucursalId: purchase.sucursalId }] },
+    })
+    if (!fund) {
+      throw createHttpError(403, 'Elige el fondo general o la caja chica de la sucursal de esta compra.')
+    }
+    const method = await tx.formaPago.findFirst({
+      where: { id: payload.formaPagoId, activo: true, deletedAt: null },
+    })
+    if (!method) throw createHttpError(400, 'Selecciona un medio de pago disponible.')
+    if (method.requiereReferencia && !toOptionalString(payload.referenciaExterna)) {
+      throw createHttpError(400, 'El medio de pago requiere un código de operación o comprobante.')
+    }
+    if (amount.greaterThan(purchase.saldoPendiente)) {
+      throw createHttpError(409, 'El pago supera el saldo pendiente actual de la compra.')
+    }
+    const balance = await changeFundBalance(tx, {
+      fundId: fund.id, paymentMethodId: method.id, amount: payload.monto, debit: true,
+    })
+    const payment = await tx.compraPago.create({
+      data: {
+        compraId: purchase.id, fondoId: fund.id, idempotencyKey: payload.idempotencyKey,
+        formaPagoId: method.id, monto: amount, fechaPago: paymentDate,
+        referenciaExterna: toOptionalString(payload.referenciaExterna),
+        observaciones: toOptionalString(payload.observaciones),
+        createdById: ctx.userId, updatedById: ctx.userId,
+      },
+    })
+    const remaining = purchase.saldoPendiente.minus(amount)
+    await tx.compra.update({ where: { id: purchase.id }, data: {
+      saldoPendiente: remaining,
+      estadoFinanciero: remaining.isZero() ? EstadoCompraFinanciero.PAGADA : EstadoCompraFinanciero.PAGO_PARCIAL,
+      updatedById: ctx.userId,
+    } })
+    await tx.movimientoFondo.create({ data: {
+      fondoId: fund.id, formaPagoId: method.id, compraPagoId: payment.id, usuarioId: ctx.userId,
+      tipo: 'EGRESO', monto: amount, saldoDespues: balance.saldo,
+      concepto: ('Pago a proveedor · ' + (purchase.proveedor?.razonSocial ?? purchase.proveedorNombre ?? 'Proveedor ocasional')).slice(0, 255),
+      referencia: toOptionalString(payload.referenciaExterna),
+    } })
+    await createPurchasePaymentAuditEntry(tx, {
+      userId: ctx.userId, paymentId: payment.id, purchaseId: purchase.id,
+      amount: payload.monto, outstandingAmount: Number(remaining), request,
+    })
+    return { item: { id: payment.id, purchaseId: purchase.id, outstandingAmount: Number(remaining) } }
+  })
 }
 
 async function receivePurchaseItemInTransaction(
@@ -2639,15 +2437,23 @@ async function receivePurchaseItemInTransaction(
   },
   context: {
     userId: string
+    branchId: string
+    companyId: string
     compraIdConstraint?: string
     compraRecepcionId?: string
     recepcionObservaciones?: string
   },
 ) {
+  await tx.$queryRaw(Prisma.sql`SELECT id FROM detalle_compra WHERE id = ${prepared.detalleCompraId}::uuid FOR UPDATE`)
   const detail = await tx.detalleCompra.findFirst({
     where: {
       id: prepared.detalleCompraId,
       deletedAt: null,
+      compra: {
+        deletedAt: null,
+        sucursalId: context.branchId,
+        sucursal: { empresaId: context.companyId },
+      },
     },
     include: {
       compra: {
@@ -2655,6 +2461,8 @@ async function receivePurchaseItemInTransaction(
           id: true,
           sucursalId: true,
           proveedorId: true,
+          proveedorNombre: true,
+          proveedorNumeroDocumento: true,
           estado: true,
           estadoFinanciero: true,
           total: true,
@@ -2677,10 +2485,9 @@ async function receivePurchaseItemInTransaction(
         where: {
           deletedAt: null,
         },
-        select: {
-          stockInicial: true,
-        },
+        select: receiptLotSelect,
       },
+      movimientosInventario: receiptMovements,
     },
   })
 
@@ -2711,7 +2518,7 @@ async function receivePurchaseItemInTransaction(
   }
 
   const orderedUnits = decimalToNumber(detail.cantidad)
-  const currentReceivedUnits = detail.lotes.reduce(
+  const currentReceivedUnits = receivedLots(detail).reduce(
     (sum, lot) => sum + decimalToNumber(lot.stockInicial),
     0,
   )
@@ -2821,7 +2628,58 @@ async function receivePurchaseItemInTransaction(
       )
     ).id
 
-  const lot = await tx.lote.create({
+  const lotCode = prepared.numeroLote.trim().toUpperCase()
+  const lockKey = `${detail.compra.sucursalId}:${detail.productoId}:${lotCode}`
+  // Keep the advisory transaction lock, but return a Prisma-supported scalar.
+  // Selecting the lock function directly returns PostgreSQL `void`, which
+  // Prisma cannot deserialize and causes every receipt to fail before lot lookup.
+  await tx.$queryRaw<{ locked: number }[]>(Prisma.sql`
+    SELECT 1::int AS locked
+    FROM (SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))) AS lot_lock
+  `)
+  const existingLot = await tx.lote.findUnique({
+    where: { sucursalId_productoId_numeroLote: { sucursalId: detail.compra.sucursalId, productoId: detail.productoId, numeroLote: lotCode } },
+    include: { detalleCompra: { select: { compra: { select: { proveedorNombre: true, proveedorNumeroDocumento: true } } } } },
+  })
+  if (existingLot?.deletedAt) throw createHttpError(409, 'El lote está eliminado. Revisa su estado antes de volver a recepcionarlo.')
+  if (existingLot && existingLot.fechaVencimiento.toISOString().slice(0, 10) !== prepared.expiryDate.toISOString().slice(0, 10)) {
+    throw createHttpError(409, `El lote ${lotCode} ya existe con vencimiento ${existingLot.fechaVencimiento.toISOString().slice(0, 10)}. Verifica el número y la fecha del lote.`)
+  }
+  if (existingLot?.fechaFabricacion && prepared.manufacturedAt && existingLot.fechaFabricacion.toISOString().slice(0, 10) !== prepared.manufacturedAt.toISOString().slice(0, 10)) {
+    throw createHttpError(409, `El lote ${lotCode} tiene otra fecha de fabricación. Verifica los datos antes de recepcionar.`)
+  }
+  if (existingLot?.detalleCompraId && existingLot.proveedorId !== detail.compra.proveedorId) {
+    throw createHttpError(409, `El lote ${lotCode} está asociado a otro proveedor. Revisa el proveedor y el número del lote.`)
+  }
+  if (existingLot?.detalleCompra && !existingLot.proveedorId && !detail.compra.proveedorId) {
+    const supplierKey = (name: string | null, document: string | null) => `${(name ?? '').trim().toLowerCase()}:${(document ?? '').trim()}`
+    const original = existingLot.detalleCompra.compra
+    if (supplierKey(original.proveedorNombre, original.proveedorNumeroDocumento) !== supplierKey(detail.compra.proveedorNombre, detail.compra.proveedorNumeroDocumento)) {
+      throw createHttpError(409, `El lote ${lotCode} está asociado a otro proveedor ocasional.`)
+    }
+  }
+  if (existingLot?.estado === EstadoLote.BLOQUEADO) throw createHttpError(409, `El lote ${lotCode} está bloqueado. Debe revisarse antes de incorporar más unidades.`)
+  const receiptCost = new Prisma.Decimal(prepared.costoRecepcion ?? detail.costoUnitario)
+  if (!receiptCost.isFinite() || receiptCost.isNegative()) throw createHttpError(400, 'El costo de recepción debe ser mayor o igual a cero.')
+  const previousAvailable = existingLot?.stockDisponible ?? 0
+  const nextAvailable = previousAvailable + availableUnits
+  const nextReserved = (existingLot?.stockReservado ?? 0) + reservedUnits
+  const nextBlocked = (existingLot?.stockBloqueado ?? 0) + blockedUnits
+  const previousStock = (existingLot?.stockDisponible ?? 0) + (existingLot?.stockReservado ?? 0) + (existingLot?.stockBloqueado ?? 0)
+  const cost = existingLot && previousStock > 0
+    ? existingLot.costoUnitario.mul(previousStock).plus(receiptCost.mul(receivedUnits)).div(previousStock + receivedUnits).toDecimalPlaces(6)
+    : receiptCost.toDecimalPlaces(6)
+  const lot = existingLot ? await tx.lote.update({
+    where: { id: existingLot.id },
+    data: {
+      stockInicial: { increment: receivedUnits }, stockDisponible: nextAvailable, stockReservado: nextReserved, stockBloqueado: nextBlocked,
+      costoUnitario: cost, fechaFabricacion: existingLot.fechaFabricacion ?? prepared.manufacturedAt ?? undefined,
+      detalleCompraId: existingLot.detalleCompraId ?? detail.id, compraRecepcionId: existingLot.compraRecepcionId ?? compraRecepcionId,
+      proveedorId: existingLot.proveedorId ?? detail.compra.proveedorId,
+      estado: resolveLotStatus({ expiryDate: prepared.expiryDate, availableUnits: nextAvailable, reservedUnits: nextReserved, blockedUnits: nextBlocked }),
+      updatedById: context.userId,
+    },
+  }) : await tx.lote.create({
     data: {
       sucursalId: detail.compra.sucursalId,
       productoId: detail.productoId,
@@ -2831,7 +2689,7 @@ async function receivePurchaseItemInTransaction(
       numeroLote: prepared.numeroLote.trim().toUpperCase(),
       fechaFabricacion: prepared.manufacturedAt ?? undefined,
       fechaVencimiento: prepared.expiryDate,
-      costoUnitario: prepared.costoRecepcion ?? detail.costoUnitario,
+      costoUnitario: receiptCost,
       stockInicial: receivedUnits,
       stockDisponible: availableUnits,
       stockReservado: reservedUnits,
@@ -2855,11 +2713,12 @@ async function receivePurchaseItemInTransaction(
       loteId: lot.id,
       motivoId: openingReason.id,
       detalleCompraId: detail.id,
+      compraRecepcionId,
       tipo: TipoMovimientoInventario.ENTRADA,
       origen: OrigenMovimientoInventario.COMPRA,
       cantidad: receivedUnits,
-      costoUnitario: detail.costoUnitario,
-      stockResultante: receivedUnits,
+      costoUnitario: receiptCost,
+      stockResultante: previousAvailable + receivedUnits,
       referencia: `Recepción compra ${detail.compra.id.slice(0, 8).toUpperCase()} lote ${lot.numeroLote}`,
       observaciones: toOptionalString(prepared.observaciones),
       createdById: context.userId,
@@ -2875,11 +2734,12 @@ async function receivePurchaseItemInTransaction(
         loteId: lot.id,
         motivoId: reserveReason.id,
         detalleCompraId: detail.id,
+        compraRecepcionId,
         tipo: TipoMovimientoInventario.RESERVA,
         origen: OrigenMovimientoInventario.COMPRA,
         cantidad: -reservedUnits,
-        costoUnitario: detail.costoUnitario,
-        stockResultante: receivedUnits - reservedUnits,
+        costoUnitario: receiptCost,
+        stockResultante: previousAvailable + receivedUnits - reservedUnits,
         referencia: `Reserva en recepción lote ${lot.numeroLote}`,
         observaciones: toOptionalString(prepared.observaciones),
         createdById: context.userId,
@@ -2896,11 +2756,12 @@ async function receivePurchaseItemInTransaction(
         loteId: lot.id,
         motivoId: blockReason.id,
         detalleCompraId: detail.id,
+        compraRecepcionId,
         tipo: TipoMovimientoInventario.AJUSTE,
         origen: OrigenMovimientoInventario.COMPRA,
         cantidad: -blockedUnits,
-        costoUnitario: detail.costoUnitario,
-        stockResultante: availableUnits,
+        costoUnitario: receiptCost,
+        stockResultante: nextAvailable,
         referencia: `Bloqueo en recepción lote ${lot.numeroLote}`,
         observaciones: toOptionalString(prepared.observaciones),
         createdById: context.userId,
@@ -2923,7 +2784,7 @@ export async function receivePurchaseItem(
   payload: ReceivePurchaseItemPayload,
   request: FastifyRequest,
 ) {
-  const userId = await getAuthenticatedUserId(request)
+  const { userId, branchId, companyId } = await requirePurchaseReceptionAccess(request)
   const expiryDate = new Date(`${payload.fechaVencimiento}T00:00:00`)
   const manufacturedAt = payload.fechaFabricacion
     ? new Date(`${payload.fechaFabricacion}T00:00:00`)
@@ -2942,7 +2803,7 @@ export async function receivePurchaseItem(
   }
 
   try {
-    const result = await prisma.$transaction(
+    const result = await receptionTransaction(
       async (tx) => {
         return receivePurchaseItemInTransaction(
           tx,
@@ -2959,14 +2820,11 @@ export async function receivePurchaseItem(
           },
           {
             userId,
+            branchId,
+            companyId,
             recepcionObservaciones: undefined,
           },
         )
-      },
-      {
-        maxWait: 15_000,
-        timeout: 45_000,
-        isolationLevel: 'Serializable',
       },
     )
 
@@ -2975,7 +2833,7 @@ export async function receivePurchaseItem(
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       throw createHttpError(
         409,
-        'Ya existe un lote con ese número para el producto y sucursal seleccionados.',
+        'No se pudo confirmar la recepción por un conflicto simultáneo. Actualiza e intenta nuevamente.',
       )
     }
 
@@ -2987,7 +2845,7 @@ export async function createPurchaseReception(
   payload: CreatePurchaseReceptionPayload,
   request: FastifyRequest,
 ) {
-  const userId = await getAuthenticatedUserId(request)
+  const { userId, branchId, companyId } = await requirePurchaseReceptionAccess(request)
 
   if (payload.items.length === 0) {
     throw createHttpError(400, 'Agrega al menos una línea para recepcionar.')
@@ -2997,6 +2855,8 @@ export async function createPurchaseReception(
     where: {
       id: payload.compraId,
       deletedAt: null,
+      sucursalId: branchId,
+      sucursal: { empresaId: companyId },
     },
     select: {
       id: true,
@@ -3020,7 +2880,7 @@ export async function createPurchaseReception(
   }
 
   try {
-    const result = await prisma.$transaction(
+    const result = await receptionTransaction(
       async (tx) => {
         const reception = await createPurchaseReceptionRecord(
           tx,
@@ -3066,6 +2926,8 @@ export async function createPurchaseReception(
             },
             {
               userId,
+              branchId,
+              companyId,
               compraIdConstraint: payload.compraId,
               compraRecepcionId: reception.id,
             },
@@ -3080,11 +2942,6 @@ export async function createPurchaseReception(
           receivedCount: receivedItems.length,
         }
       },
-      {
-        maxWait: 15_000,
-        timeout: 45_000,
-        isolationLevel: 'Serializable',
-      },
     )
 
     return { item: result }
@@ -3092,7 +2949,7 @@ export async function createPurchaseReception(
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       throw createHttpError(
         409,
-        'Ya existe un lote con ese número para el producto y sucursal seleccionados.',
+        'No se pudo confirmar la recepción por un conflicto simultáneo. Actualiza e intenta nuevamente.',
       )
     }
 
@@ -3104,7 +2961,8 @@ export async function returnPurchaseItem(
   payload: ReturnPurchaseItemPayload,
   request: FastifyRequest,
 ) {
-  const userId = await getAuthenticatedUserId(request)
+  await requirePermission(request, 'compras.manage')
+  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
   const quantity = Number(payload.quantity)
 
   if (!Number.isFinite(quantity) || !Number.isInteger(quantity) || quantity <= 0) {
@@ -3112,10 +2970,13 @@ export async function returnPurchaseItem(
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM lotes WHERE id = ${payload.lotId}::uuid FOR UPDATE`)
     const lot = await tx.lote.findFirst({
       where: {
         id: payload.lotId,
         deletedAt: null,
+        sucursalId: branchId,
+        sucursal: { empresaId: companyId },
         detalleCompraId: {
           not: null,
         },
@@ -3144,6 +3005,24 @@ export async function returnPurchaseItem(
     if (!lot || !lot.detalleCompra) {
       throw createHttpError(404, 'El lote seleccionado no pertenece a una compra válida.')
     }
+
+    const purchaseDetail = await tx.detalleCompra.findFirst({
+      where: { id: payload.detalleCompraId ?? lot.detalleCompraId!, productoId: lot.productoId, deletedAt: null,
+        compra: { sucursalId: branchId, sucursal: { empresaId: companyId }, deletedAt: null } },
+      include: { lotes: { where: { deletedAt: null }, select: receiptLotSelect }, movimientosInventario: receiptMovements },
+    })
+    if (!purchaseDetail) throw createHttpError(404, 'La línea de compra seleccionada no corresponde al lote o a tu sucursal.')
+    const entries = receivedLots(purchaseDetail).filter((entry) => entry.id === lot.id)
+    const receivedForPurchase = entries.reduce((sum, entry) => sum + entry.stockInicial, 0)
+    const returned = await tx.movimientoInventario.aggregate({ where: {
+      loteId: lot.id, detalleCompraId: purchaseDetail.id, origen: OrigenMovimientoInventario.DEVOLUCION_COMPRA, deletedAt: null,
+    }, _sum: { cantidad: true } })
+    if (quantity > receivedForPurchase - Math.abs(Number(returned._sum.cantidad ?? 0))) {
+      throw createHttpError(400, 'La devolución supera las unidades recibidas y aún no devueltas de esta compra y lote.')
+    }
+    const returnCost = receivedForPurchase > 0
+      ? entries.reduce((sum, entry) => sum.plus(entry.receiptCost.mul(entry.stockInicial)), new Prisma.Decimal(0)).div(receivedForPurchase).toDecimalPlaces(6)
+      : lot.costoUnitario
 
     const currentAvailable = decimalToNumber(lot.stockDisponible)
     const currentReserved = decimalToNumber(lot.stockReservado)
@@ -3213,11 +3092,11 @@ export async function returnPurchaseItem(
         productoId: lot.productoId,
         loteId: lot.id,
         motivoId: reason.id,
-        detalleCompraId: lot.detalleCompra.id,
+        detalleCompraId: purchaseDetail.id,
         tipo: TipoMovimientoInventario.SALIDA,
         origen: OrigenMovimientoInventario.DEVOLUCION_COMPRA,
         cantidad: -quantity,
-        costoUnitario: lot.costoUnitario,
+        costoUnitario: returnCost,
         stockResultante: nextAvailable,
         referencia: reference,
         observaciones: toOptionalString(payload.observaciones),
@@ -3229,7 +3108,7 @@ export async function returnPurchaseItem(
     const [purchase, paidAggregate, returnMovements] = await Promise.all([
       tx.compra.findUnique({
         where: {
-          id: lot.detalleCompra.compraId,
+          id: purchaseDetail.compraId,
         },
         select: {
           total: true,
@@ -3237,7 +3116,7 @@ export async function returnPurchaseItem(
       }),
       tx.compraPago.aggregate({
         where: {
-          compraId: lot.detalleCompra.compraId,
+          compraId: purchaseDetail.compraId,
           deletedAt: null,
         },
         _sum: {
@@ -3249,7 +3128,7 @@ export async function returnPurchaseItem(
           deletedAt: null,
           origen: OrigenMovimientoInventario.DEVOLUCION_COMPRA,
           detalleCompra: {
-            compraId: lot.detalleCompra.compraId,
+            compraId: purchaseDetail.compraId,
           },
         },
         select: {
@@ -3286,7 +3165,7 @@ export async function returnPurchaseItem(
 
       await tx.compra.update({
         where: {
-          id: lot.detalleCompra.compraId,
+          id: purchaseDetail.compraId,
         },
         data: {
           saldoPendiente: toDecimal(nextOutstandingAmount, 2),
@@ -3298,8 +3177,8 @@ export async function returnPurchaseItem(
 
     return {
       id: lot.id,
-      detailId: lot.detalleCompra.id,
-      purchaseId: lot.detalleCompra.compraId,
+      detailId: purchaseDetail.id,
+      purchaseId: purchaseDetail.compraId,
       productName: lot.producto.nombre,
       sku: lot.producto.sku,
       unitSymbol: lot.producto.unidadMedida.simbolo,
@@ -3409,13 +3288,9 @@ export async function getPurchaseOrderById(orderId: string, request: FastifyRequ
           },
           lotes: {
             where: { deletedAt: null },
-            select: {
-              id: true,
-              numeroLote: true,
-              stockInicial: true,
-              createdAt: true,
-            },
+            select: receiptLotSelect,
           },
+          movimientosInventario: receiptMovements,
         },
       },
     },
@@ -3446,6 +3321,7 @@ export async function getPurchaseOrderById(orderId: string, request: FastifyRequ
     const orderedBaseUnits = decimalToNumber(detail.cantidad)
     const unitCostBase = decimalToNumber(detail.costoUnitario)
     const taxRate = Number(detail.porcentajeImpuesto ?? 0)
+    const afectacionIgv = detail.afectacionIgv
     const subtotal = decimalToNumber(detail.subtotal)
     const taxAmount = decimalToNumber(detail.impuestoTotal)
     const total = decimalToNumber(detail.total)
@@ -3465,7 +3341,7 @@ export async function getPurchaseOrderById(orderId: string, request: FastifyRequ
         ? Number(presentationQty)
         : orderedBaseUnits
 
-    const receivedBaseUnits = detail.lotes.reduce(
+    const receivedBaseUnits = receivedLots(detail).reduce(
       (sum, lot) => sum + decimalToNumber(lot.stockInicial),
       0,
     )
@@ -3488,6 +3364,7 @@ export async function getPurchaseOrderById(orderId: string, request: FastifyRequ
       unitCostPresentation,
       unitCostBase,
       taxRate,
+      afectacionIgv,
       subtotal,
       taxAmount,
       total,
@@ -3510,11 +3387,18 @@ export async function getPurchaseOrderById(orderId: string, request: FastifyRequ
       igvPorDefecto: Number(company.igvPorDefecto),
     },
     supplier: {
-      id: rawPurchase.proveedor.id,
-      razonSocial: rawPurchase.proveedor.razonSocial,
-      numeroDocumento: rawPurchase.proveedor.numeroDocumento,
-      contactoTelefono: rawPurchase.proveedor.contactoTelefono,
+      id: rawPurchase.proveedor?.id ?? null,
+      razonSocial:
+        rawPurchase.proveedor?.razonSocial ??
+        rawPurchase.proveedorNombre ??
+        'Proveedor ocasional',
+      tipoDocumento:
+        rawPurchase.proveedor?.tipoDocumento ?? rawPurchase.proveedorTipoDocumento ?? null,
+      numeroDocumento:
+        rawPurchase.proveedor?.numeroDocumento ?? rawPurchase.proveedorNumeroDocumento ?? null,
+      contactoTelefono: rawPurchase.proveedor?.contactoTelefono ?? null,
     },
+    supplierOrigin: rawPurchase.origenProveedor,
     branch: {
       id: rawPurchase.sucursal.id,
       nombre: rawPurchase.sucursal.nombre,

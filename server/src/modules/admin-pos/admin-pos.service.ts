@@ -1,8 +1,11 @@
 import { AccionAuditoria, Prisma, TipoDocumentoIdentidad } from '@prisma/client'
 import { hash } from 'bcryptjs'
 import type { FastifyRequest } from 'fastify'
+import type { AuthRole } from '../auth/auth.types.js'
 import { prisma } from '../../lib/prisma.js'
 import { requirePermission, requirePlatformAdmin } from '../../lib/auth.js'
+import { resolveReportPeriod } from '../../lib/reportPeriod.js'
+import { assertPlanCapacity } from './plan-capacity.js'
 
 export type TipoEmpresaListItem = {
   id: string
@@ -39,6 +42,61 @@ export type ModuloCatalogoItem = {
   activo: boolean
 }
 
+export type PlatformDashboardResponse = {
+  empresasRegistradas: number
+  empresasActivas: number
+  administradoresRegistrados: number
+  tiposEmpresa: Array<{ codigo: string; nombre: string; color: string | null; empresasCount: number }>
+  recentActivity: Array<{
+    id: string
+    createdAt: string
+    title: string
+    subtitle: string
+    variant: 'info' | 'success' | 'warning'
+  }>
+}
+
+export type PlatformReportFilters = {
+  from: string
+  to: string
+  empresaId?: string
+  tipoEmpresaId?: string
+  estado?: 'TODOS' | 'ACTIVA' | 'INACTIVA'
+}
+
+export type PlatformReportResponse = {
+  period: { from: string; to: string }
+  summary: {
+    companies: number
+    activeCompanies: number
+    inactiveCompanies: number
+    branches: number
+    administrators: number
+    newCompanies: number
+  }
+  companies: Array<{
+    id: string
+    name: string
+    document: string
+    typeName: string
+    typeColor: string | null
+    active: boolean
+    createdAt: string
+    branchesCount: number
+    usersCount: number
+    administratorsCount: number
+    branches: Array<{ id: string; name: string; code: string; active: boolean }>
+  }>
+  activity: Array<{
+    id: string
+    createdAt: string
+    action: string
+    title: string
+    companyName: string
+    actor: string
+  }>
+}
+
 export type EmpresaListItem = {
   id: string
   razonSocial: string
@@ -55,6 +113,7 @@ export type EmpresaListItem = {
   sucursalesCount: number
   usuariosCount: number
   activo: boolean
+  esDemo: boolean
   createdAt: string | null
 }
 
@@ -73,6 +132,8 @@ export type EmpresaDetail = {
   monedaBase: string
   zonaHoraria: string
   activo: boolean
+  esDemo: boolean
+  demoUsuarioActivoId: string | null
   createdAt: string | null
   tipoEmpresa: {
     id: string
@@ -86,6 +147,7 @@ export type EmpresaDetail = {
 }
 
 export type CreateEmpresaOnboardingPayload = {
+  esDemo?: boolean
   empresa: CreateEmpresaPayload
   sucursal: {
     codigo: string
@@ -122,6 +184,9 @@ export type EmpresaSucursalListItem = {
   id: string
   codigo: string
   nombre: string
+  direccion: string | null
+  telefono: string | null
+  email: string | null
   activo: boolean
   esPrincipal: boolean
 }
@@ -134,6 +199,7 @@ export type EmpresaAdminListItem = {
   apellidos: string
   telefono: string | null
   activo: boolean
+  demoAccesoActivo: boolean
   sucursalIds: string[]
 }
 
@@ -275,7 +341,8 @@ async function getPlatformUserId(request: FastifyRequest): Promise<string> {
   return ctx.userId
 }
 
-async function writeAudit(
+export async function writeAuditTx(
+  tx: Prisma.TransactionClient,
   request: FastifyRequest,
   data: {
     userId: string
@@ -286,8 +353,7 @@ async function writeAudit(
     nextValue?: unknown
   },
 ) {
-  try {
-    await prisma.auditoria.create({
+    await tx.auditoria.create({
       data: {
         usuarioId: data.userId,
         tabla: data.table,
@@ -303,8 +369,248 @@ async function writeAudit(
         userAgent: request.headers['user-agent'],
       },
     })
-  } catch {
-    // auditoría no debe romper el flujo operativo principal
+}
+
+export async function getPlatformDashboard(
+  request: FastifyRequest,
+): Promise<PlatformDashboardResponse> {
+  await requirePlatformAdmin(request)
+
+  const [empresasRegistradas, empresasActivas, administradoresRegistrados, tipos, auditorias] =
+    await Promise.all([
+      prisma.empresa.count({ where: { deletedAt: null } }),
+      prisma.empresa.count({ where: { deletedAt: null, activo: true } }),
+      prisma.usuario.count({
+        where: {
+          empresaId: { not: null },
+          deletedAt: null,
+          usuariosRoles: {
+            some: {
+              activo: true,
+              deletedAt: null,
+              rol: {
+                codigo: { in: ['ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'] },
+                activo: true,
+                deletedAt: null,
+              },
+            },
+          },
+        },
+      }),
+      prisma.tipoEmpresa.findMany({
+        where: { deletedAt: null },
+        select: {
+          codigo: true,
+          nombre: true,
+          color: true,
+          _count: { select: { empresas: { where: { deletedAt: null } } } },
+        },
+        orderBy: [{ orden: 'asc' }, { codigo: 'asc' }],
+      }),
+      prisma.auditoria.findMany({
+        where: {
+          deletedAt: null,
+          tabla: {
+            in: ['empresas', 'empresas_onboarding', 'tipo_empresa_modulo', 'tipos_empresa', 'sucursales', 'empresa_administradores'],
+          },
+        },
+        select: {
+          id: true,
+          tabla: true,
+          accion: true,
+          fechaEvento: true,
+          usuario: { select: { nombres: true, apellidos: true } },
+        },
+        orderBy: { fechaEvento: 'desc' },
+        take: 6,
+      }),
+    ])
+
+  const labels: Record<string, string> = {
+    empresas: 'Empresa',
+    empresas_onboarding: 'Alta de empresa',
+    tipo_empresa_modulo: 'Módulos del tipo de empresa',
+    tipos_empresa: 'Tipo de empresa',
+    sucursales: 'Sucursal',
+    empresa_administradores: 'Administrador de empresa',
+  }
+  const actionText: Partial<Record<AccionAuditoria, string>> = {
+    INSERT: 'registrado',
+    UPDATE: 'actualizado',
+    DELETE: 'eliminado',
+    RESTORE: 'restaurado',
+  }
+
+  return {
+    empresasRegistradas,
+    empresasActivas,
+    administradoresRegistrados,
+    tiposEmpresa: tipos.map((tipo) => ({
+      codigo: tipo.codigo,
+      nombre: tipo.nombre,
+      color: tipo.color,
+      empresasCount: tipo._count.empresas,
+    })),
+    recentActivity: auditorias.map((evento) => ({
+      id: evento.id,
+      createdAt: evento.fechaEvento.toISOString(),
+      title: `${labels[evento.tabla] ?? 'Registro'} ${actionText[evento.accion] ?? 'modificado'}`,
+      subtitle: evento.usuario
+        ? `${evento.usuario.nombres} ${evento.usuario.apellidos}`.trim()
+        : 'Usuario de plataforma',
+      variant: evento.accion === 'INSERT' ? 'success' : evento.accion === 'DELETE' ? 'warning' : 'info',
+    })),
+  }
+}
+
+export async function getPlatformReport(
+  filters: PlatformReportFilters,
+  request: FastifyRequest,
+): Promise<PlatformReportResponse> {
+  await requirePlatformAdmin(request)
+  await requirePermission(request, 'empresas.read')
+  await getPlatformUserId(request)
+
+  const { from, to } = resolveReportPeriod(filters)
+  const companies = await prisma.empresa.findMany({
+    where: {
+      deletedAt: null,
+      ...(filters.empresaId ? { id: filters.empresaId } : {}),
+      ...(filters.tipoEmpresaId ? { tipoEmpresaId: filters.tipoEmpresaId } : {}),
+      ...(filters.estado === 'ACTIVA' ? { activo: true } : {}),
+      ...(filters.estado === 'INACTIVA' ? { activo: false } : {}),
+    },
+    select: {
+      id: true,
+      razonSocial: true,
+      nombreComercial: true,
+      numeroDocumento: true,
+      activo: true,
+      createdAt: true,
+      tipoEmpresa: { select: { nombre: true, color: true } },
+      sucursales: {
+        where: { deletedAt: null },
+        select: { id: true, nombre: true, codigo: true, activo: true },
+        orderBy: { nombre: 'asc' },
+      },
+    },
+    orderBy: [{ activo: 'desc' }, { razonSocial: 'asc' }],
+  })
+
+  const companyIds = companies.map((company) => company.id)
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
+  const [users, adminAssignments] = companyIds.length === 0
+    ? [[], []] as const
+    : await Promise.all([
+      prisma.usuario.findMany({
+        where: { empresaId: { in: companyIds }, deletedAt: null },
+        select: { id: true, empresaId: true },
+      }),
+      companyAdminRoleIds.length === 0
+        ? Promise.resolve([])
+        : prisma.usuarioRol.findMany({
+          where: {
+            rolId: { in: companyAdminRoleIds },
+            activo: true,
+            deletedAt: null,
+            usuario: { empresaId: { in: companyIds }, deletedAt: null, activo: true },
+          },
+          select: { usuarioId: true, usuario: { select: { empresaId: true } } },
+        }),
+    ])
+
+  const usersByCompany = new Map<string, number>()
+  users.forEach((user) => {
+    if (user.empresaId) usersByCompany.set(user.empresaId, (usersByCompany.get(user.empresaId) ?? 0) + 1)
+  })
+  const adminsByCompany = new Map<string, Set<string>>()
+  adminAssignments.forEach((assignment) => {
+    const companyId = assignment.usuario.empresaId
+    if (!companyId) return
+    const ids = adminsByCompany.get(companyId) ?? new Set<string>()
+    ids.add(assignment.usuarioId)
+    adminsByCompany.set(companyId, ids)
+  })
+
+  const companyNameById = new Map(companies.map((company) => [company.id, company.nombreComercial || company.razonSocial]))
+  const companyIdByBranchId = new Map<string, string>()
+  companies.forEach((company) => company.sucursales.forEach((branch) => companyIdByBranchId.set(branch.id, company.id)))
+  const companyIdByUserId = new Map(users.flatMap((user) => user.empresaId ? [[user.id, user.empresaId] as const] : []))
+  const auditableRecordIds = [...companyIds, ...companyIdByBranchId.keys(), ...companyIdByUserId.keys()]
+  const audits = auditableRecordIds.length === 0 ? [] : await prisma.auditoria.findMany({
+    where: {
+      deletedAt: null,
+      fechaEvento: { gte: from, lte: to },
+      tabla: { in: ['empresas', 'empresas_onboarding', 'sucursales', 'empresa_administradores'] },
+      registroId: { in: auditableRecordIds },
+    },
+    select: {
+      id: true,
+      tabla: true,
+      accion: true,
+      fechaEvento: true,
+      registroId: true,
+      usuario: { select: { nombres: true, apellidos: true, username: true } },
+    },
+    orderBy: { fechaEvento: 'desc' },
+    take: 250,
+  })
+  const tableLabels: Record<string, string> = {
+    empresas: 'Empresa',
+    empresas_onboarding: 'Alta de empresa',
+    sucursales: 'Sucursal',
+    empresa_administradores: 'Administrador de empresa',
+  }
+  const actionLabels: Record<string, string> = { INSERT: 'registrado', UPDATE: 'actualizado', DELETE: 'eliminado', RESTORE: 'restaurado' }
+  const activity = audits.flatMap((audit) => {
+    const recordId = audit.registroId ?? ''
+    const companyId = audit.tabla === 'sucursales'
+      ? companyIdByBranchId.get(recordId)
+      : audit.tabla === 'empresa_administradores'
+        ? companyIdByUserId.get(recordId)
+        : companyNameById.has(recordId) ? recordId : undefined
+    if (!companyId) return []
+    return [{
+      id: audit.id,
+      createdAt: audit.fechaEvento.toISOString(),
+      action: audit.accion,
+      title: `${tableLabels[audit.tabla] ?? 'Registro'} ${actionLabels[audit.accion] ?? 'modificado'}`,
+      companyName: companyNameById.get(companyId) ?? 'Empresa',
+      actor: audit.usuario
+        ? `${audit.usuario.nombres} ${audit.usuario.apellidos ?? ''}`.trim() || audit.usuario.username
+        : 'Usuario de plataforma',
+    }]
+  })
+
+  return {
+    period: { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) },
+    summary: {
+      companies: companies.length,
+      activeCompanies: companies.filter((company) => company.activo).length,
+      inactiveCompanies: companies.filter((company) => !company.activo).length,
+      branches: companies.reduce((total, company) => total + company.sucursales.length, 0),
+      administrators: [...adminsByCompany.values()].reduce((total, ids) => total + ids.size, 0),
+      newCompanies: companies.filter((company) => company.createdAt >= from && company.createdAt <= to).length,
+    },
+    companies: companies.map((company) => ({
+      id: company.id,
+      name: company.nombreComercial || company.razonSocial,
+      document: company.numeroDocumento,
+      typeName: company.tipoEmpresa.nombre,
+      typeColor: company.tipoEmpresa.color,
+      active: company.activo,
+      createdAt: company.createdAt.toISOString(),
+      branchesCount: company.sucursales.length,
+      usersCount: usersByCompany.get(company.id) ?? 0,
+      administratorsCount: adminsByCompany.get(company.id)?.size ?? 0,
+      branches: company.sucursales.map((branch) => ({
+        id: branch.id,
+        name: branch.nombre,
+        code: branch.codigo,
+        active: branch.activo,
+      })),
+    })),
+    activity,
   }
 }
 
@@ -456,7 +762,8 @@ export async function createTipoEmpresa(
   const codigosValidos = new Set(todosModulos.map((m) => m.codigo))
   const modulosSeleccionados = (payload.modulosHabilitados ?? []).filter((c) => codigosValidos.has(c))
 
-  const created = await prisma.tipoEmpresa.create({
+  const created = await prisma.$transaction(async (tx) => {
+    const created = await tx.tipoEmpresa.create({
     data: {
       codigo,
       nombre,
@@ -493,6 +800,15 @@ export async function createTipoEmpresa(
         },
       },
     },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.INSERT,
+      table: 'tipos_empresa',
+      recordId: created.id,
+      nextValue: { codigo, nombre, modulosHabilitados: modulosSeleccionados },
+    })
+    return created
   })
 
   const out: TipoEmpresaDetail = {
@@ -514,14 +830,6 @@ export async function createTipoEmpresa(
       activo: m.modulo.activo,
     })),
   }
-
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.INSERT,
-    table: 'tipos_empresa',
-    recordId: created.id,
-    nextValue: out,
-  })
 
   return out
 }
@@ -628,7 +936,8 @@ export async function updateTipoEmpresa(
     })),
   }
 
-  const updated = await prisma.tipoEmpresa.update({
+  const updated = await prisma.$transaction(async (tx) => {
+    const updated = await tx.tipoEmpresa.update({
     where: { id: existing.id },
     data: next,
     include: {
@@ -648,6 +957,16 @@ export async function updateTipoEmpresa(
         },
       },
     },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.UPDATE,
+      table: 'tipos_empresa',
+      recordId: updated.id,
+      previousValue: prev,
+      nextValue: next,
+    })
+    return updated
   })
 
   const out: TipoEmpresaDetail = {
@@ -669,15 +988,6 @@ export async function updateTipoEmpresa(
       activo: m.modulo.activo,
     })),
   }
-
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.UPDATE,
-    table: 'tipos_empresa',
-    recordId: updated.id,
-    previousValue: prev,
-    nextValue: out,
-  })
 
   return out
 }
@@ -777,13 +1087,9 @@ export async function updateTipoEmpresaModulos(
   const codigosSolicitados = Array.from(new Set((payload.modulosHabilitados ?? []).filter((c) => codigosValidos.has(c))))
 
   const anteriores = existing.modulos.map((m) => m.moduloCodigo)
-  const anterioresSet = new Set(anteriores)
   const siguientesSet = new Set(codigosSolicitados)
   const paraRemover = anteriores.filter((c) => !siguientesSet.has(c))
-  const paraAgregar = codigosSolicitados.filter((c) => !anterioresSet.has(c))
-
-  if (paraRemover.length > 0 || paraAgregar.length > 0) {
-    await prisma.$transaction(async (tx) => {
+  await prisma.$transaction(async (tx) => {
       if (paraRemover.length > 0) {
         await tx.tipoEmpresaModulo.updateMany({
           where: {
@@ -816,8 +1122,15 @@ export async function updateTipoEmpresaModulos(
           },
         })
       }
+      await writeAuditTx(tx, request, {
+        userId,
+        action: AccionAuditoria.UPDATE,
+        table: 'tipo_empresa_modulo',
+        recordId: tipoId,
+        previousValue: { anteriores },
+        nextValue: { siguientes: codigosSolicitados },
+      })
     })
-  }
 
   const final = await prisma.tipoEmpresa.findFirstOrThrow({
     where: { id: tipoId, deletedAt: null },
@@ -851,15 +1164,6 @@ export async function updateTipoEmpresaModulos(
     activo: m.modulo.activo,
   }))
 
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.UPDATE,
-    table: 'tipo_empresa_modulo',
-    recordId: tipoId,
-    previousValue: { anteriores },
-    nextValue: { siguientes: codigosSolicitados },
-  })
-
   return out
 }
 
@@ -891,16 +1195,13 @@ export async function listEmpresas(request: FastifyRequest): Promise<EmpresaList
   })
 
   const empresaIds = rows.map((r) => r.id)
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
 
   const empresasConAdmin = new Set<string>()
-  if (rolAdminEmpresa && empresaIds.length > 0) {
+  if (companyAdminRoleIds.length > 0 && empresaIds.length > 0) {
     const assignments = await prisma.usuarioRol.findMany({
       where: {
-        rolId: rolAdminEmpresa.id,
+        rolId: { in: companyAdminRoleIds },
         activo: true,
         deletedAt: null,
         usuario: {
@@ -939,6 +1240,7 @@ export async function listEmpresas(request: FastifyRequest): Promise<EmpresaList
     sucursalesCount: r._count.sucursales,
     usuariosCount: r._count.usuarios,
     activo: r.activo,
+    esDemo: r.esDemo,
     createdAt: r.createdAt ? r.createdAt.toISOString() : null,
   }))
 }
@@ -975,16 +1277,13 @@ export async function getEmpresaDetail(
     throw createHttpError(404, 'La empresa no fue encontrada.')
   }
 
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
 
-  const hasAdminEmpresa = rolAdminEmpresa
+  const hasAdminEmpresa = companyAdminRoleIds.length > 0
     ? Boolean(
         await prisma.usuarioRol.findFirst({
           where: {
-            rolId: rolAdminEmpresa.id,
+            rolId: { in: companyAdminRoleIds },
             activo: true,
             deletedAt: null,
             usuario: { empresaId, deletedAt: null },
@@ -1009,6 +1308,8 @@ export async function getEmpresaDetail(
     monedaBase: empresa.monedaBase,
     zonaHoraria: empresa.zonaHoraria,
     activo: empresa.activo,
+    esDemo: empresa.esDemo,
+    demoUsuarioActivoId: empresa.demoUsuarioActivoId,
     createdAt: empresa.createdAt ? empresa.createdAt.toISOString() : null,
     tipoEmpresa: {
       id: empresa.tipoEmpresa.id,
@@ -1060,7 +1361,8 @@ export async function createEmpresa(
     throw createHttpError(409, 'Ya existe una empresa con ese número de documento.')
   }
 
-  const created = await prisma.empresa.create({
+  const created = await prisma.$transaction(async (tx) => {
+    const created = await tx.empresa.create({
     data: {
       tipoEmpresaId,
       razonSocial,
@@ -1094,6 +1396,22 @@ export async function createEmpresa(
         },
       },
     },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.INSERT,
+      table: 'empresas',
+      recordId: created.id,
+      nextValue: {
+        razonSocial,
+        nombreComercial: payload.nombreComercial?.trim() || null,
+        tipoDocumento: payload.tipoDocumento ?? TipoDocumentoIdentidad.RUC,
+        numeroDocumento,
+        tipoEmpresaId,
+        activo: payload.activo ?? true,
+      },
+    })
+    return created
   })
 
   const out: EmpresaDetail = {
@@ -1111,6 +1429,8 @@ export async function createEmpresa(
     monedaBase: created.monedaBase,
     zonaHoraria: created.zonaHoraria,
     activo: created.activo,
+    esDemo: created.esDemo,
+    demoUsuarioActivoId: created.demoUsuarioActivoId ?? null,
     createdAt: created.createdAt ? created.createdAt.toISOString() : null,
     tipoEmpresa: {
       id: created.tipoEmpresa.id,
@@ -1123,18 +1443,19 @@ export async function createEmpresa(
     usuariosCount: created._count.usuarios,
   }
 
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.INSERT,
-    table: 'empresas',
-    recordId: created.id,
-    nextValue: out,
-  })
-
   return out
 }
 
 const SALT_ROUNDS = 10
+const COMPANY_ADMIN_ROLE_CODES = ['ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'] as const
+
+async function getCompanyAdminRoleIds() {
+  const roles = await prisma.rol.findMany({
+    where: { codigo: { in: [...COMPANY_ADMIN_ROLE_CODES] }, deletedAt: null, activo: true },
+    select: { id: true },
+  })
+  return roles.map((role) => role.id)
+}
 
 function normalizeSucursalCode(input: string) {
   return input.trim().toUpperCase().replace(/\s+/g, '_')
@@ -1198,7 +1519,7 @@ export async function createEmpresaOnboarding(
 
   const tipoEmpresa = await prisma.tipoEmpresa.findFirst({
     where: { id: tipoEmpresaId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, codigo: true },
   })
   if (!tipoEmpresa) {
     throw createHttpError(400, 'El tipo de empresa seleccionado no es válido.')
@@ -1210,6 +1531,16 @@ export async function createEmpresaOnboarding(
   })
   if (existingEmpresa) {
     throw createHttpError(409, 'Ya existe una empresa con ese número de documento.')
+  }
+
+  if (payload.esDemo) {
+    const existingDemo = await prisma.empresa.findFirst({
+      where: { esDemo: true, deletedAt: null },
+      select: { id: true },
+    })
+    if (existingDemo) {
+      throw createHttpError(409, 'Ya existe una empresa demo. Reutiliza esa empresa para las demostraciones.')
+    }
   }
 
   const existingUsername = await prisma.usuario.findFirst({
@@ -1231,13 +1562,31 @@ export async function createEmpresaOnboarding(
     }
   }
 
+  const tipoCodigo = (tipoEmpresa.codigo ?? '').trim().toUpperCase()
+  const isTipoServicioTecnico = tipoCodigo === 'SERVICIO_TECNICO'
+  const rolAdminCodigo: AuthRole = isTipoServicioTecnico
+    ? 'ADMIN_SERVICIO_TECNICO'
+    : tipoCodigo === 'PLATAFORMA'
+      ? 'ADMIN_EMPRESA'
+      : 'ADMIN_BOTICA'
+  const rolAdminNombre = rolAdminCodigo === 'ADMIN_SERVICIO_TECNICO'
+    ? 'Administrador Servicio Técnico'
+    : rolAdminCodigo === 'ADMIN_BOTICA'
+      ? 'Administrador de Botica'
+      : 'Administrador Empresa'
+  const rolAdminDescripcion = rolAdminCodigo === 'ADMIN_SERVICIO_TECNICO'
+    ? 'Administrador de una empresa de servicio técnico'
+    : rolAdminCodigo === 'ADMIN_BOTICA'
+      ? 'Administrador de una botica o farmacia'
+      : 'Administrador de una empresa'
+
   const onboarding = await prisma.$transaction(async (tx) => {
     const rolAdmin = await ensureRoleByCodigo(
       tx,
-      'ADMIN_EMPRESA',
+      rolAdminCodigo,
       userId,
-      'Administrador Empresa',
-      'Administrador de una empresa',
+      rolAdminNombre,
+      rolAdminDescripcion,
     )
 
     const empresa = await tx.empresa.create({
@@ -1253,11 +1602,12 @@ export async function createEmpresaOnboarding(
         ubigeo: empresaPayload.ubigeo?.trim() || null,
         monedaBase: empresaPayload.monedaBase?.trim() || 'PEN',
         zonaHoraria: empresaPayload.zonaHoraria?.trim() || 'America/Lima',
+        esDemo: payload.esDemo ?? false,
         activo: empresaPayload.activo ?? true,
         createdById: userId,
         updatedById: userId,
       },
-      select: { id: true },
+      select: { id: true, esDemo: true },
     })
 
     const sucursal = await tx.sucursal.create({
@@ -1319,6 +1669,26 @@ export async function createEmpresaOnboarding(
       },
     })
 
+    if (payload.esDemo) {
+      await tx.empresa.update({
+        where: { id: empresa.id },
+        data: { demoUsuarioActivoId: usuario.id },
+      })
+    }
+
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.INSERT,
+      table: 'empresas_onboarding',
+      recordId: empresa.id,
+      nextValue: {
+        empresaId: empresa.id,
+        sucursalId: sucursal.id,
+        adminUsuarioId: usuario.id,
+        esDemo: empresa.esDemo,
+      },
+    })
+
     return {
       empresaId: empresa.id,
       sucursalId: sucursal.id,
@@ -1327,18 +1697,6 @@ export async function createEmpresaOnboarding(
   })
 
   const empresaDetail = await getEmpresaDetail(onboarding.empresaId, request)
-
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.INSERT,
-    table: 'empresas_onboarding',
-    recordId: onboarding.empresaId,
-    nextValue: {
-      empresaId: onboarding.empresaId,
-      sucursalId: onboarding.sucursalId,
-      adminUsuarioId: onboarding.adminUsuario.id,
-    },
-  })
 
   return {
     empresa: empresaDetail,
@@ -1380,16 +1738,13 @@ export async function updateEmpresa(
     throw createHttpError(404, 'La empresa no fue encontrada.')
   }
 
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
 
-  const hasAdminEmpresa = rolAdminEmpresa
+  const hasAdminEmpresa = companyAdminRoleIds.length > 0
     ? Boolean(
         await prisma.usuarioRol.findFirst({
           where: {
-            rolId: rolAdminEmpresa.id,
+            rolId: { in: companyAdminRoleIds },
             activo: true,
             deletedAt: null,
             usuario: { empresaId, deletedAt: null },
@@ -1414,6 +1769,8 @@ export async function updateEmpresa(
     monedaBase: existing.monedaBase,
     zonaHoraria: existing.zonaHoraria,
     activo: existing.activo,
+    esDemo: existing.esDemo,
+    demoUsuarioActivoId: existing.demoUsuarioActivoId,
     createdAt: existing.createdAt ? existing.createdAt.toISOString() : null,
     tipoEmpresa: {
       id: existing.tipoEmpresa.id,
@@ -1500,7 +1857,8 @@ export async function updateEmpresa(
     next.activo = payload.activo
   }
 
-  const updated = await prisma.empresa.update({
+  const updated = await prisma.$transaction(async (tx) => {
+    const updated = await tx.empresa.update({
     where: { id: existing.id },
     data: next,
     include: {
@@ -1520,6 +1878,16 @@ export async function updateEmpresa(
         },
       },
     },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.UPDATE,
+      table: 'empresas',
+      recordId: updated.id,
+      previousValue: prev,
+      nextValue: next,
+    })
+    return updated
   })
 
   const out: EmpresaDetail = {
@@ -1537,6 +1905,8 @@ export async function updateEmpresa(
     monedaBase: updated.monedaBase,
     zonaHoraria: updated.zonaHoraria,
     activo: updated.activo,
+    esDemo: updated.esDemo,
+    demoUsuarioActivoId: updated.demoUsuarioActivoId ?? null,
     createdAt: updated.createdAt ? updated.createdAt.toISOString() : null,
     tipoEmpresa: {
       id: updated.tipoEmpresa.id,
@@ -1548,15 +1918,6 @@ export async function updateEmpresa(
     sucursalesCount: updated._count.sucursales,
     usuariosCount: updated._count.usuarios,
   }
-
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.UPDATE,
-    table: 'empresas',
-    recordId: updated.id,
-    previousValue: prev,
-    nextValue: out,
-  })
 
   return out
 }
@@ -1603,6 +1964,9 @@ export async function listEmpresaSucursales(
       id: true,
       codigo: true,
       nombre: true,
+      direccion: true,
+      telefono: true,
+      email: true,
       activo: true,
       esPrincipal: true,
     },
@@ -1610,6 +1974,102 @@ export async function listEmpresaSucursales(
   })
 
   return branches
+}
+
+export async function createEmpresaSucursal(
+  empresaId: string,
+  payload: { codigo: string; nombre: string; direccion?: string | null; telefono?: string | null; email?: string | null },
+  request: FastifyRequest,
+): Promise<EmpresaSucursalListItem> {
+  await requirePlatformAdmin(request)
+  await requirePermission(request, 'empresas.manage')
+  const userId = await getPlatformUserId(request)
+  const empresa = await prisma.empresa.findFirst({ where: { id: empresaId, deletedAt: null }, select: { id: true } })
+  if (!empresa) throw createHttpError(404, 'La empresa no fue encontrada.')
+
+  await assertPlanCapacity(empresaId, 'sucursales')
+
+  const codigo = payload.codigo.trim().toUpperCase()
+  const nombre = payload.nombre.trim()
+  if (!codigo || !nombre) throw createHttpError(400, 'El código y el nombre de la sucursal son obligatorios.')
+  const duplicate = await prisma.sucursal.findFirst({
+    where: { empresaId, codigo, deletedAt: null },
+    select: { id: true },
+  })
+  if (duplicate) throw createHttpError(409, 'Ya existe una sucursal con ese código en esta empresa.')
+
+  const created = await prisma.$transaction(async (tx) => {
+    const created = await tx.sucursal.create({
+    data: {
+      empresaId,
+      codigo,
+      nombre,
+      direccion: payload.direccion?.trim() || null,
+      telefono: payload.telefono?.trim() || null,
+      email: payload.email?.trim() || null,
+      esPrincipal: false,
+      createdById: userId,
+      updatedById: userId,
+    },
+    select: { id: true, codigo: true, nombre: true, direccion: true, telefono: true, email: true, activo: true, esPrincipal: true },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.INSERT,
+      table: 'sucursales',
+      recordId: created.id,
+      nextValue: created,
+    })
+    return created
+  })
+  return created
+}
+
+export async function updateEmpresaSucursal(
+  empresaId: string,
+  sucursalId: string,
+  payload: { codigo?: string; nombre?: string; direccion?: string | null; telefono?: string | null; email?: string | null },
+  request: FastifyRequest,
+): Promise<EmpresaSucursalListItem> {
+  await requirePlatformAdmin(request)
+  await requirePermission(request, 'empresas.manage')
+  const userId = await getPlatformUserId(request)
+  const existing = await prisma.sucursal.findFirst({ where: { id: sucursalId, empresaId, deletedAt: null } })
+  if (!existing) throw createHttpError(404, 'La sucursal no fue encontrada en esta empresa.')
+
+  const next: Prisma.SucursalUncheckedUpdateInput = { updatedById: userId }
+  if (payload.codigo !== undefined) {
+    const codigo = payload.codigo.trim().toUpperCase()
+    if (!codigo) throw createHttpError(400, 'El código de sucursal es obligatorio.')
+    const duplicate = await prisma.sucursal.findFirst({ where: { empresaId, codigo, deletedAt: null, NOT: { id: sucursalId } }, select: { id: true } })
+    if (duplicate) throw createHttpError(409, 'Ya existe una sucursal con ese código en esta empresa.')
+    next.codigo = codigo
+  }
+  if (payload.nombre !== undefined) {
+    const nombre = payload.nombre.trim()
+    if (!nombre) throw createHttpError(400, 'El nombre de sucursal es obligatorio.')
+    next.nombre = nombre
+  }
+  if (payload.direccion !== undefined) next.direccion = payload.direccion?.trim() || null
+  if (payload.telefono !== undefined) next.telefono = payload.telefono?.trim() || null
+  if (payload.email !== undefined) next.email = payload.email?.trim() || null
+
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.sucursal.update({
+      where: { id: sucursalId },
+      data: next,
+      select: { id: true, codigo: true, nombre: true, direccion: true, telefono: true, email: true, activo: true, esPrincipal: true },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.UPDATE,
+      table: 'sucursales',
+      recordId: updated.id,
+      previousValue: existing,
+      nextValue: next,
+    })
+    return updated
+  })
 }
 
 export async function listEmpresaAdministradores(
@@ -1622,17 +2082,14 @@ export async function listEmpresaAdministradores(
 
   const empresa = await prisma.empresa.findFirst({
     where: { id: empresaId, deletedAt: null },
-    select: { id: true },
+    select: { id: true, esDemo: true, demoUsuarioActivoId: true },
   })
   if (!empresa) {
     throw createHttpError(404, 'La empresa no fue encontrada.')
   }
 
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
-  if (!rolAdminEmpresa) {
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
+  if (companyAdminRoleIds.length === 0) {
     return []
   }
 
@@ -1642,7 +2099,7 @@ export async function listEmpresaAdministradores(
       deletedAt: null,
       usuariosRoles: {
         some: {
-          rolId: rolAdminEmpresa.id,
+          rolId: { in: companyAdminRoleIds },
           deletedAt: null,
           activo: true,
         },
@@ -1672,8 +2129,59 @@ export async function listEmpresaAdministradores(
     apellidos: admin.apellidos,
     telefono: admin.telefono,
     activo: admin.activo,
+    demoAccesoActivo: empresa.esDemo && empresa.demoUsuarioActivoId === admin.id,
     sucursalIds: admin.usuarioSucursales.map((entry) => entry.sucursalId),
   }))
+}
+
+export async function setDemoAccessUser(
+  empresaId: string,
+  usuarioId: string | null,
+  request: FastifyRequest,
+): Promise<{ demoUsuarioActivoId: string | null }> {
+  await requirePlatformAdmin(request)
+  await requirePermission(request, 'empresas.manage')
+  await requirePermission(request, 'administradores.manage')
+  const actorId = await getPlatformUserId(request)
+  const empresa = await prisma.empresa.findFirst({
+    where: { id: empresaId, deletedAt: null },
+    select: { id: true, esDemo: true, demoUsuarioActivoId: true },
+  })
+  if (!empresa) throw createHttpError(404, 'La empresa no fue encontrada.')
+  if (!empresa.esDemo) throw createHttpError(409, 'El acceso exclusivo solo aplica a la empresa demo.')
+
+  if (usuarioId) {
+    const roleIds = await getCompanyAdminRoleIds()
+    const user = roleIds.length
+      ? await prisma.usuario.findFirst({
+          where: {
+            id: usuarioId,
+            empresaId,
+            activo: true,
+            deletedAt: null,
+            usuariosRoles: { some: { rolId: { in: roleIds }, activo: true, deletedAt: null } },
+          },
+          select: { id: true },
+        })
+      : null
+    if (!user) throw createHttpError(400, 'Selecciona un administrador activo de la empresa demo.')
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.empresa.update({
+      where: { id: empresaId },
+      data: { demoUsuarioActivoId: usuarioId, updatedById: actorId },
+    })
+    await writeAuditTx(tx, request, {
+      userId: actorId,
+      action: AccionAuditoria.UPDATE,
+      table: 'empresas_demo_acceso',
+      recordId: empresaId,
+      previousValue: { demoUsuarioActivoId: empresa.demoUsuarioActivoId },
+      nextValue: { demoUsuarioActivoId: usuarioId },
+    })
+  })
+  return { demoUsuarioActivoId: usuarioId }
 }
 
 export async function listAdministradores(
@@ -1683,13 +2191,8 @@ export async function listAdministradores(
   await requirePermission(request, 'administradores.manage')
   await getPlatformUserId(request)
 
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
-  if (!rolAdminEmpresa) {
-    return []
-  }
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
+  if (companyAdminRoleIds.length === 0) return []
 
   const admins = await prisma.usuario.findMany({
     where: {
@@ -1697,7 +2200,7 @@ export async function listAdministradores(
       empresaId: { not: null },
       usuariosRoles: {
         some: {
-          rolId: rolAdminEmpresa.id,
+          rolId: { in: companyAdminRoleIds },
           deletedAt: null,
           activo: true,
         },
@@ -1789,11 +2292,16 @@ export async function createEmpresaAdministrador(
 
   const empresa = await prisma.empresa.findFirst({
     where: { id: empresaId, deletedAt: null },
-    select: { id: true },
+    select: {
+      id: true,
+      tipoEmpresa: { select: { id: true, codigo: true } },
+    },
   })
   if (!empresa) {
     throw createHttpError(404, 'La empresa no fue encontrada.')
   }
+
+  await assertPlanCapacity(empresaId, 'usuarios')
 
   const username = payload.username.trim()
   const nombres = payload.nombres.trim()
@@ -1856,13 +2364,31 @@ export async function createEmpresaAdministrador(
 
   const passwordHash = await hash(password, SALT_ROUNDS)
 
+  const tipoCodigo = (empresa.tipoEmpresa?.codigo ?? '').trim().toUpperCase()
+  const isTipoServicioTecnico = tipoCodigo === 'SERVICIO_TECNICO'
+  const rolAdminCodigo: AuthRole = isTipoServicioTecnico
+    ? 'ADMIN_SERVICIO_TECNICO'
+    : tipoCodigo === 'PLATAFORMA'
+      ? 'ADMIN_EMPRESA'
+      : 'ADMIN_BOTICA'
+  const rolAdminNombre = rolAdminCodigo === 'ADMIN_SERVICIO_TECNICO'
+    ? 'Administrador Servicio Técnico'
+    : rolAdminCodigo === 'ADMIN_BOTICA'
+      ? 'Administrador de Botica'
+      : 'Administrador Empresa'
+  const rolAdminDescripcion = rolAdminCodigo === 'ADMIN_SERVICIO_TECNICO'
+    ? 'Administrador de una empresa de servicio técnico'
+    : rolAdminCodigo === 'ADMIN_BOTICA'
+      ? 'Administrador de una botica o farmacia'
+      : 'Administrador de una empresa'
+
   const created = await prisma.$transaction(async (tx) => {
     const rolAdmin = await ensureRoleByCodigo(
       tx,
-      'ADMIN_EMPRESA',
+      rolAdminCodigo,
       userId,
-      'Administrador Empresa',
-      'Administrador de una empresa',
+      rolAdminNombre,
+      rolAdminDescripcion,
     )
 
     let sucursalId: string
@@ -1940,19 +2466,15 @@ export async function createEmpresaAdministrador(
       },
     })
 
-    return { usuario, sucursalId }
-  })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.INSERT,
+      table: 'empresa_administradores',
+      recordId: usuario.id,
+      nextValue: { empresaId, rol: rolAdminCodigo, sucursalId },
+    })
 
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.INSERT,
-    table: 'empresa_administradores',
-    recordId: created.usuario.id,
-    nextValue: {
-      empresaId,
-      rol: 'ADMIN_EMPRESA',
-      sucursalId: created.sucursalId,
-    },
+    return { usuario, sucursalId }
   })
 
   return {
@@ -1963,6 +2485,7 @@ export async function createEmpresaAdministrador(
     apellidos: created.usuario.apellidos,
     telefono: created.usuario.telefono,
     activo: created.usuario.activo,
+    demoAccesoActivo: false,
     sucursalIds: [created.sucursalId],
   }
 }
@@ -1986,13 +2509,8 @@ export async function updateEmpresaAdministrador(
     throw createHttpError(404, 'La empresa no fue encontrada.')
   }
 
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
-  if (!rolAdminEmpresa) {
-    throw createHttpError(400, 'Rol ADMIN_EMPRESA no disponible.')
-  }
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
+  if (companyAdminRoleIds.length === 0) throw createHttpError(400, 'No hay roles de administrador de empresa disponibles.')
 
   const existing = await prisma.usuario.findFirst({
     where: {
@@ -2000,7 +2518,7 @@ export async function updateEmpresaAdministrador(
       empresaId,
       deletedAt: null,
       usuariosRoles: {
-        some: { rolId: rolAdminEmpresa.id, deletedAt: null, activo: true },
+        some: { rolId: { in: companyAdminRoleIds }, deletedAt: null, activo: true },
       },
     },
     select: {
@@ -2011,6 +2529,11 @@ export async function updateEmpresaAdministrador(
       usuarioSucursales: {
         where: { deletedAt: null, activo: true },
         select: { sucursalId: true },
+      },
+      usuariosRoles: {
+        where: { rolId: { in: companyAdminRoleIds }, deletedAt: null, activo: true },
+        select: { rolId: true },
+        take: 1,
       },
     },
   })
@@ -2067,6 +2590,15 @@ export async function updateEmpresaAdministrador(
     })
 
     if (requestedBranchId) {
+      await tx.usuarioSucursal.updateMany({
+        where: {
+          usuarioId: adminUserId,
+          rolId: existing.usuariosRoles[0].rolId,
+          sucursalId: { not: requestedBranchId },
+          deletedAt: null,
+        },
+        data: { activo: false, deletedAt: new Date(), updatedById: userId },
+      })
       await tx.usuarioSucursal.upsert({
         where: {
           usuarioId_sucursalId: {
@@ -2077,19 +2609,37 @@ export async function updateEmpresaAdministrador(
         create: {
           usuarioId: adminUserId,
           sucursalId: requestedBranchId,
-          rolId: rolAdminEmpresa.id,
+          rolId: existing.usuariosRoles[0].rolId,
           activo: true,
           createdById: userId,
           updatedById: userId,
         },
         update: {
-          rolId: rolAdminEmpresa.id,
+          rolId: existing.usuariosRoles[0].rolId,
           activo: true,
           updatedById: userId,
           deletedAt: null,
         },
       })
     }
+
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.UPDATE,
+      table: 'empresa_administradores',
+      recordId: adminUserId,
+      previousValue: {
+        empresaId,
+        activo: existing.activo,
+        sucursalIds: existing.usuarioSucursales.map((entry) => entry.sucursalId),
+      },
+      nextValue: {
+        empresaId,
+        sucursalId: requestedBranchId ?? existing.usuarioSucursales[0]?.sucursalId ?? null,
+        activo: typeof payload.activo === 'boolean' ? payload.activo : existing.activo,
+        email: nextEmail === undefined ? existing.email : nextEmail,
+      },
+    })
   })
 
   const updated = await prisma.usuario.findFirstOrThrow({
@@ -2109,18 +2659,6 @@ export async function updateEmpresaAdministrador(
     },
   })
 
-  await writeAudit(request, {
-    userId,
-    action: AccionAuditoria.UPDATE,
-    table: 'empresa_administradores',
-    recordId: updated.id,
-    nextValue: {
-      empresaId,
-      sucursalId: requestedBranchId,
-      activo: payload.activo,
-    },
-  })
-
   return {
     id: updated.id,
     username: updated.username,
@@ -2129,6 +2667,7 @@ export async function updateEmpresaAdministrador(
     apellidos: updated.apellidos,
     telefono: updated.telefono,
     activo: updated.activo,
+    demoAccesoActivo: false,
     sucursalIds: updated.usuarioSucursales.map((entry) => entry.sucursalId),
   }
 }
@@ -2141,15 +2680,10 @@ export async function toggleEmpresaAdministradorStatus(
   await requirePlatformAdmin(request)
   await requirePermission(request, 'administradores.manage')
   await requirePermission(request, 'usuarios.manage')
-  const userId = await getPlatformUserId(request)
+  await getPlatformUserId(request)
 
-  const rolAdminEmpresa = await prisma.rol.findFirst({
-    where: { codigo: 'ADMIN_EMPRESA', deletedAt: null, activo: true },
-    select: { id: true },
-  })
-  if (!rolAdminEmpresa) {
-    throw createHttpError(400, 'Rol ADMIN_EMPRESA no disponible.')
-  }
+  const companyAdminRoleIds = await getCompanyAdminRoleIds()
+  if (companyAdminRoleIds.length === 0) throw createHttpError(400, 'No hay roles de administrador de empresa disponibles.')
 
   const existing = await prisma.usuario.findFirst({
     where: {
@@ -2157,7 +2691,7 @@ export async function toggleEmpresaAdministradorStatus(
       empresaId,
       deletedAt: null,
       usuariosRoles: {
-        some: { rolId: rolAdminEmpresa.id, deletedAt: null, activo: true },
+        some: { rolId: { in: companyAdminRoleIds }, deletedAt: null, activo: true },
       },
     },
     select: {
@@ -2168,14 +2702,6 @@ export async function toggleEmpresaAdministradorStatus(
   if (!existing) {
     throw createHttpError(404, 'Administrador no encontrado en la empresa.')
   }
-
-  await prisma.usuario.update({
-    where: { id: adminUserId },
-    data: {
-      activo: !existing.activo,
-      updatedById: userId,
-    },
-  })
 
   return updateEmpresaAdministrador(
     empresaId,

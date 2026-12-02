@@ -14,8 +14,24 @@ export type UsersModuleUserRecord = {
   branchIds: string[]
   status: UserStatus
   lastAccessAt: string
+  daysWithoutAccess: number
+  archivedAt: string | null
   mustChangePassword: boolean
   mfaEnabled: boolean
+  empresaId: string | null
+  empresaNombre: string | null
+}
+
+export type UsersBranchRecord = {
+  id: string
+  nombre: string
+  codigo: string
+  direccion: string | null
+  telefono: string | null
+  email: string | null
+  activo: boolean
+  empresaId: string | null
+  empresaNombre: string | null
 }
 
 export type CreateUserPayload = {
@@ -50,10 +66,25 @@ export type RemoveUserResult =
       username: string
       message: string
     }
+  | {
+      kind: 'ARCHIVED'
+      id: string
+      username: string
+      message: string
+    }
+
+type UserListOptions = { archived?: boolean }
 
 export const usersService = {
-  list(accessToken: string) {
-    return apiRequest<UsersModuleUserRecord[]>('/api/users', {
+  list(accessToken: string, options: UserListOptions = {}) {
+    const query = options.archived ? '?archived=1' : ''
+    return apiRequest<UsersModuleUserRecord[]>(`/api/users${query}`, {
+      accessToken,
+    })
+  },
+
+  listBranches(accessToken: string) {
+    return apiRequest<UsersBranchRecord[]>('/api/users/branches', {
       accessToken,
     })
   },

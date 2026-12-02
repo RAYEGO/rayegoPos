@@ -12,6 +12,8 @@ import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
 import { classifyPaymentMethod } from '../../shared/payment-catalog.js'
+import { resolveTurnoCajaIdForMovement } from '../cashier/turnos.service.js'
+import { getSupplierDocumentError, isSupplierDocumentAllowed } from '../../shared/supplierIdentity.js'
 
 type CustomersFilters = {
   search?: string
@@ -36,6 +38,15 @@ type CreateCustomerPayload = {
 }
 
 type UpdateCustomerPayload = Partial<CreateCustomerPayload> & { activo?: boolean }
+
+function validateCustomerDocument(personType: string, documentType?: string | null, number?: string | null) {
+  if (!documentType && !number) return
+  if (!isSupplierDocumentAllowed(personType, documentType ?? '')) {
+    throw createHttpError(400, 'Selecciona RUC para una persona jurídica.')
+  }
+  const error = getSupplierDocumentError(documentType ?? '', number ?? '')
+  if (error) throw createHttpError(400, error)
+}
 
 type RegisterCustomerPaymentPayload = {
   monto: number
@@ -226,7 +237,21 @@ export async function getCustomersDashboard(
     orderBy: [{ nombreCompleto: 'asc' }, { createdAt: 'desc' }],
   })
 
-  const mappedCustomers = customers.map(mapCustomer)
+  const lastPurchases = customers.length ? await prisma.venta.groupBy({
+    by: ['clienteId'],
+    where: {
+      clienteId: { in: customers.map((customer) => customer.id) },
+      deletedAt: null,
+      sucursal: { empresaId: companyId },
+      estado: { in: [EstadoVenta.EMITIDA, EstadoVenta.COBRADA] },
+    },
+    _max: { fechaEmision: true },
+  }) : []
+  const lastPurchaseByCustomer = new Map(lastPurchases.map((sale) => [sale.clienteId, sale._max.fechaEmision]))
+  const mappedCustomers = customers.map((customer) => ({
+    ...mapCustomer(customer),
+    lastPurchaseAt: lastPurchaseByCustomer.get(customer.id)?.toISOString() ?? null,
+  }))
   const totalCustomers = mappedCustomers.length
   const activeCustomers = mappedCustomers.filter((c) => c.activo).length
   const inactiveCustomers = mappedCustomers.filter((c) => !c.activo).length
@@ -252,6 +277,7 @@ export async function getCustomersDashboard(
 export async function createCustomer(payload: CreateCustomerPayload, request: FastifyRequest) {
   const { userId, companyId } = await requireBranchAuthContext(request)
   const tipoPersona = payload.tipoPersona ?? TipoPersona.NATURAL
+  validateCustomerDocument(tipoPersona, payload.tipoDocumento, payload.numeroDocumento)
 
   const normalizedDocument = toOptionalString(payload.numeroDocumento)
 
@@ -333,6 +359,10 @@ export async function updateCustomer(
   }
 
   const tipoPersona = payload.tipoPersona ?? existingCustomer.tipoPersona
+  if (payload.tipoPersona !== undefined || payload.tipoDocumento !== undefined || payload.numeroDocumento !== undefined) {
+    validateCustomerDocument(tipoPersona, payload.tipoDocumento ?? existingCustomer.tipoDocumento,
+      payload.numeroDocumento ?? existingCustomer.numeroDocumento)
+  }
   const shouldRebuildName =
     payload.tipoPersona !== undefined ||
     payload.nombres !== undefined ||
@@ -784,42 +814,8 @@ export async function registerCustomerPayment(
     select: {
       id: true,
       fechaApertura: true,
-      cierrePendiente: true,
     },
   })
-
-  function isSameDateInTimeZone(one: Date, two: Date) {
-    const oneLima = new Date(one.toLocaleString('en-US', { timeZone: 'America/Lima' }))
-    const twoLima = new Date(two.toLocaleString('en-US', { timeZone: 'America/Lima' }))
-    return (
-      oneLima.getFullYear() === twoLima.getFullYear() &&
-      oneLima.getMonth() === twoLima.getMonth() &&
-      oneLima.getDate() === twoLima.getDate()
-    )
-  }
-
-  if (pendingOpening) {
-    const now = new Date()
-    const closePending =
-      pendingOpening.cierrePendiente || !isSameDateInTimeZone(pendingOpening.fechaApertura, now)
-
-    if (closePending) {
-      if (!pendingOpening.cierrePendiente) {
-        await prisma.aperturaCaja.update({
-          where: { id: pendingOpening.id },
-          data: {
-            cierrePendiente: true,
-            updatedById: userId,
-          },
-        })
-      }
-
-      throw createHttpError(
-        409,
-        'Caja pendiente de cierre. Cierra la caja del día anterior para registrar pagos.',
-      )
-    }
-  }
 
   const isCashPayment = paymentMethod.codigo === CodigoFormaPago.EFECTIVO
 
@@ -840,7 +836,6 @@ export async function registerCustomerPayment(
           },
           estado: EstadoAperturaCaja.ABIERTA,
           deletedAt: null,
-          cierrePendiente: false,
         },
         orderBy: { fechaApertura: 'desc' },
       })) ?? null
@@ -939,6 +934,13 @@ export async function registerCustomerPayment(
         movementNotesParts.push(`Aplicado a ${createdVentaPagos.length} comprobantes`)
       }
 
+      const turnoCajaIdCliente = await resolveTurnoCajaIdForMovement(tx, {
+        userId,
+        branchId,
+        companyId,
+        aperturaCajaId: effectiveOpening.id,
+      })
+
       await tx.movimientoCaja.create({
         data: {
           aperturaCajaId: effectiveOpening.id,
@@ -949,6 +951,7 @@ export async function registerCustomerPayment(
           formaPagoId: paymentMethod.id,
           ventaPagoId: firstVentaPago?.id ?? null,
           observaciones: movementNotesParts.join(' · '),
+          turnoCajaId: turnoCajaIdCliente,
           createdById: userId,
           updatedById: userId,
         },
@@ -967,4 +970,261 @@ export async function registerCustomerPayment(
   )
 
   return result
+}
+
+// ============================================================
+// Integración API Perú — Bloque 4
+// ============================================================
+
+type LookupApiPeruDNIPayload = { dni: string }
+type LookupApiPeruRUCPayload = { ruc: string }
+type LookupDocumentKind = 'DNI' | 'RUC'
+
+export type LookupApiPeruClientDraft = {
+  numeroDocumento: string
+  tipoDocumento: LookupDocumentKind
+  tipoPersona: TipoPersona
+  nombres?: string
+  apellidoPaterno?: string
+  apellidoMaterno?: string
+  apellidos?: string
+  razonSocial?: string
+  direccion?: string
+  estado?: string
+  condicion?: string
+}
+
+export type LookupDocumentResponse =
+  | { source: 'local'; found: true; cliente: ReturnType<typeof mapCustomer> }
+  | { source: 'local'; found: false }
+  | { source: 'api_peru'; found: true; cliente: LookupApiPeruClientDraft }
+  | {
+      source: 'api_peru'
+      found: false
+      reason?: 'NOT_FOUND' | 'EXTERNAL_ERROR' | 'UNSUPPORTED_DOCUMENT_TYPE'
+    }
+
+function detectDocumentKind(
+  normalized: string,
+): { kind: LookupDocumentKind } | null {
+  if (/^\d{8}$/.test(normalized)) return { kind: 'DNI' }
+  if (/^\d{11}$/.test(normalized)) return { kind: 'RUC' }
+  return null
+}
+
+function pickString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function normalizeApiPeruDNIResponse(
+  documentNumber: string,
+  payload: unknown,
+): LookupApiPeruClientDraft | null {
+  if (typeof payload !== 'object' || payload === null) return null
+  const asRecord = payload as Record<string, unknown>
+  const data =
+    asRecord.data && typeof asRecord.data === 'object' && asRecord.data !== null
+      ? (asRecord.data as Record<string, unknown>)
+      : asRecord
+
+  const nombres = pickString(data.nombres ?? data.name ?? data.firstName)
+  const paterno = pickString(
+    data.apellidoPaterno ??
+      data.apellido_paterno ??
+      data.paterno ??
+      data.lastName,
+  )
+  const materno = pickString(
+    data.apellidoMaterno ?? data.apellido_materno ?? data.materno,
+  )
+  const apellidos =
+    paterno && materno ? `${paterno} ${materno}`.trim() : (paterno ?? materno)
+
+  if (!nombres && !apellidos) return null
+
+  return {
+    numeroDocumento: documentNumber,
+    tipoDocumento: 'DNI',
+    tipoPersona: TipoPersona.NATURAL,
+    nombres,
+    apellidoPaterno: paterno,
+    apellidoMaterno: materno,
+    apellidos,
+  }
+}
+
+function normalizeApiPeruRUCResponse(
+  documentNumber: string,
+  payload: unknown,
+): LookupApiPeruClientDraft | null {
+  if (typeof payload !== 'object' || payload === null) return null
+  const asRecord = payload as Record<string, unknown>
+  const data =
+    asRecord.data && typeof asRecord.data === 'object' && asRecord.data !== null
+      ? (asRecord.data as Record<string, unknown>)
+      : asRecord
+
+  const razonSocial = pickString(
+    data.nombre_o_razon_social ??
+      data.razonSocial ??
+      data.razon_social ??
+      data.businessName ??
+      data.name,
+  )
+  const direccion = pickString(
+    data.direccion_completa ??
+      data.direccion ??
+      data.domicilioFiscal ??
+      data.address,
+  )
+  const estado = pickString(data.estado ?? data.status)
+  const condicion = pickString(data.condicion ?? data.condition)
+
+  if (!razonSocial) return null
+
+  return {
+    numeroDocumento: documentNumber,
+    tipoDocumento: 'RUC',
+    tipoPersona: TipoPersona.JURIDICA,
+    razonSocial,
+    direccion,
+    estado,
+    condicion,
+  }
+}
+
+async function callApiPeruDNI(
+  documentNumber: string,
+  token: string,
+): Promise<{ found: true; data: LookupApiPeruClientDraft } | { found: false; reason: 'NOT_FOUND' | 'EXTERNAL_ERROR' }> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), 10_000)
+  try {
+    const payload: LookupApiPeruDNIPayload = { dni: documentNumber }
+    const response = await fetch('https://api.apiperu.pe/dni', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+
+    if (response.status === 404) return { found: false, reason: 'NOT_FOUND' }
+    if (response.status >= 400) return { found: false, reason: 'EXTERNAL_ERROR' }
+
+    let parsed: unknown
+    try {
+      parsed = await response.json()
+    } catch {
+      return { found: false, reason: 'EXTERNAL_ERROR' }
+    }
+
+    const success = parsed && typeof parsed === 'object' && 'success' in (parsed as Record<string, unknown>)
+      ? (parsed as Record<string, unknown>).success === true
+      : response.status >= 200 && response.status < 300
+
+    if (!success) return { found: false, reason: 'NOT_FOUND' }
+    const normalized = normalizeApiPeruDNIResponse(documentNumber, parsed)
+    if (!normalized) return { found: false, reason: 'NOT_FOUND' }
+    return { found: true, data: normalized }
+  } catch {
+    return { found: false, reason: 'EXTERNAL_ERROR' }
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+async function callApiPeruRUC(
+  documentNumber: string,
+  token: string,
+): Promise<{ found: true; data: LookupApiPeruClientDraft } | { found: false; reason: 'NOT_FOUND' | 'EXTERNAL_ERROR' }> {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), 10_000)
+  try {
+    const payload: LookupApiPeruRUCPayload = { ruc: documentNumber }
+    const response = await fetch('https://api.apiperu.pe/ruc', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+
+    if (response.status === 404) return { found: false, reason: 'NOT_FOUND' }
+    if (response.status >= 400) return { found: false, reason: 'EXTERNAL_ERROR' }
+
+    let parsed: unknown
+    try {
+      parsed = await response.json()
+    } catch {
+      return { found: false, reason: 'EXTERNAL_ERROR' }
+    }
+
+    const success =
+      parsed && typeof parsed === 'object' && 'success' in (parsed as Record<string, unknown>)
+        ? (parsed as Record<string, unknown>).success === true
+        : response.status >= 200 && response.status < 300
+
+    if (!success) return { found: false, reason: 'NOT_FOUND' }
+    const normalized = normalizeApiPeruRUCResponse(documentNumber, parsed)
+    if (!normalized) return { found: false, reason: 'NOT_FOUND' }
+    return { found: true, data: normalized }
+  } catch {
+    return { found: false, reason: 'EXTERNAL_ERROR' }
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
+export async function lookupDocumentByNumber(
+  documento: string,
+  request: FastifyRequest,
+): Promise<LookupDocumentResponse> {
+  const { companyId } = await requireBranchAuthContext(request)
+  const normalized = documento.trim()
+
+  const localCustomer = await prisma.cliente.findFirst({
+    where: {
+      deletedAt: null,
+      empresaId: companyId,
+      numeroDocumento: normalized,
+    },
+    include: customerInclude,
+  })
+
+  if (localCustomer) {
+    return { source: 'local', found: true, cliente: mapCustomer(localCustomer) }
+  }
+
+  return lookupExternalDocumentByNumber(normalized)
+}
+
+export async function lookupExternalDocumentByNumber(documento: string): Promise<LookupDocumentResponse> {
+  const normalized = documento.trim()
+
+  const detected = detectDocumentKind(normalized)
+  if (!detected) return { source: 'api_peru', found: false, reason: 'UNSUPPORTED_DOCUMENT_TYPE' }
+
+  const token = process.env.API_PERU_API_KEY?.trim() ?? ''
+  if (!token) {
+    return { source: 'api_peru', found: false, reason: 'EXTERNAL_ERROR' }
+  }
+
+  if (detected.kind === 'DNI') {
+    const result = await callApiPeruDNI(normalized, token)
+    return result.found
+      ? { source: 'api_peru', found: true, cliente: result.data }
+      : { source: 'api_peru', found: false, reason: result.reason }
+  }
+
+  const result = await callApiPeruRUC(normalized, token)
+  return result.found
+    ? { source: 'api_peru', found: true, cliente: result.data }
+    : { source: 'api_peru', found: false, reason: result.reason }
 }

@@ -80,6 +80,7 @@ type ImportRow = {
 }
 
 export type ProductLaboratoriesManagerProps = {
+  showImport?: boolean
   accessToken: string
   canManage?: boolean
 }
@@ -616,7 +617,7 @@ function LaboratoryImportDialog({
   ) : null
 }
 
-export function ProductLaboratoriesManager({ accessToken, canManage }: ProductLaboratoriesManagerProps) {
+export function ProductLaboratoriesManager({ accessToken, canManage, showImport = true, }: ProductLaboratoriesManagerProps) {
   const [records, setRecords] = useState<LaboratoryRecord[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -854,7 +855,7 @@ export function ProductLaboratoriesManager({ accessToken, canManage }: ProductLa
                   <Plus className="h-4 w-4" />
                   Nuevo laboratorio
                 </Button>
-                <Button
+                {showImport ? (<Button
                   type="button"
                   variant="outline"
                   onClick={() => setIsImportOpen(true)}
@@ -863,7 +864,7 @@ export function ProductLaboratoriesManager({ accessToken, canManage }: ProductLa
                 >
                   <Upload className="h-4 w-4" />
                   Importar Excel / CSV
-                </Button>
+                </Button>) : null}
               </div>
 
               <DropdownMenu>
@@ -921,7 +922,7 @@ export function ProductLaboratoriesManager({ accessToken, canManage }: ProductLa
                       key={record.id}
                       type="button"
                       className={`flex w-full items-start justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
-                        isSelected ? 'border-primary/40 bg-primary/5' : 'border-transparent hover:bg-muted/40'
+                        isSelected ? 'border-primary/40 bg-primary/5' : 'border-border hover:bg-muted/40'
                       }`}
                       onClick={() => setSelectedId(record.id)}
                     >

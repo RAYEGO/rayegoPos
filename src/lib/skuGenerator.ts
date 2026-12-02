@@ -1,35 +1,6 @@
-export const DEFAULT_SKU_CATEGORY_PREFIXES: Readonly<Record<string, string>> = {
-  Medicamentos: 'MED',
-  Analgesicos: 'MED',
-  Analgésicos: 'MED',
-  Antibioticos: 'MED',
-  Antibióticos: 'MED',
-  Antiinflamatorios: 'MED',
-  Antihistaminicos: 'MED',
-  Antihistamínicos: 'MED',
-  Cardiovasculares: 'MED',
-  Gastrointestinales: 'MED',
-  Respiratorios: 'MED',
-  Vitaminas: 'MED',
-  Suplementos: 'MED',
-  Bebidas: 'BEB',
-  'Cuidado Personal': 'CUI',
-  CuidadoPersonal: 'CUI',
-  Cuidado_personal: 'CUI',
-  Higiene: 'HIG',
-  Alimentos: 'ALI',
-  'Dispositivos Medicos': 'DIS',
-  'Dispositivos Médicos': 'DIS',
-  Dispositivos: 'DIS',
-  'Utiles y Papeleria': 'UTL',
-  'Útiles y Papelería': 'UTL',
-  Utiles: 'UTL',
-  Papeleria: 'UTL',
-  Papelería: 'UTL',
-  Accesorios: 'ACC',
-  Otros: 'OTR',
-  Otro: 'OTR',
-}
+import { DEFAULT_PRODUCT_CATEGORY_PREFIXES } from '@shared/productCodes'
+
+export const DEFAULT_SKU_CATEGORY_PREFIXES = DEFAULT_PRODUCT_CATEGORY_PREFIXES
 
 export const FALLBACK_SKU_PREFIX = 'OTR'
 export const SKU_SEPARATOR = '-'

@@ -27,74 +27,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { productsService } from '@/services/productsService'
+import { suggestUnitSymbol } from '@shared/productCodes'
 import {
   generateMasterCodeFromName,
   generateUniqueMasterCode,
   normalizeMasterKey,
   normalizeUnitSymbol,
 } from '@/utils/masterCatalog'
-
-function stripDiacritics(value: string) {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-}
-
-const UNIT_ABBREVIATION_DICTIONARY: Array<{ patterns: string[]; abbreviation: string }> = [
-  { patterns: ['unidad', 'unidade'], abbreviation: 'und' },
-  { patterns: ['caja'], abbreviation: 'cj' },
-  { patterns: ['blister', 'blíster', 'blisters'], abbreviation: 'bl' },
-  { patterns: ['tableta', 'tabletas'], abbreviation: 'tab' },
-  { patterns: ['capsula', 'cápsula', 'capsulas', 'cápsulas'], abbreviation: 'cap' },
-  { patterns: ['mililitro', 'mililitros'], abbreviation: 'ml' },
-  { patterns: ['gramo', 'gramos'], abbreviation: 'g' },
-  { patterns: ['kilogramo', 'kilogramos'], abbreviation: 'kg' },
-  { patterns: ['frasco', 'frascos'], abbreviation: 'fco' },
-  { patterns: ['paquete', 'paquetes'], abbreviation: 'paq' },
-  { patterns: ['pack', 'pck'], abbreviation: 'pack' },
-  { patterns: ['sobre', 'sobres'], abbreviation: 'sob' },
-  { patterns: ['ampolla', 'ampollas'], abbreviation: 'amp' },
-  { patterns: ['tubo', 'tubos'], abbreviation: 'tb' },
-  { patterns: ['jarabe'], abbreviation: 'jar' },
-  { patterns: ['crema'], abbreviation: 'crm' },
-  { patterns: ['pomada'], abbreviation: 'pom' },
-  { patterns: ['gotero', 'gotas'], abbreviation: 'got' },
-  { patterns: ['supositorio', 'supositorios'], abbreviation: 'sup' },
-  { patterns: ['cucharadita'], abbreviation: 'cdta' },
-  { patterns: ['cucharada'], abbreviation: 'cda' },
-  { patterns: ['libra', 'libras'], abbreviation: 'lb' },
-  { patterns: ['onza', 'onzas'], abbreviation: 'oz' },
-  { patterns: ['metro', 'metros'], abbreviation: 'm' },
-  { patterns: ['centimetro', 'centímetro', 'centimetros', 'centímetros'], abbreviation: 'cm' },
-  { patterns: ['milimetro', 'milímetro', 'milimetros', 'milímetros'], abbreviation: 'mm' },
-  { patterns: ['litro', 'litros'], abbreviation: 'l' },
-]
-
-function suggestUnitAbbreviation(name: string): string {
-  const clean = stripDiacritics(name).toLowerCase().trim()
-  if (!clean) return ''
-  for (const entry of UNIT_ABBREVIATION_DICTIONARY) {
-    if (entry.patterns.some((p) => clean === p || clean.startsWith(p + ' ') || clean.endsWith(' ' + p))) {
-      return entry.abbreviation
-    }
-  }
-  const prefixMatch = UNIT_ABBREVIATION_DICTIONARY.find((entry) => entry.patterns.some((p) => clean.startsWith(p)))
-  if (prefixMatch) return prefixMatch.abbreviation
-  const words = clean.split(/\s+/).filter(Boolean)
-  if (words.length >= 2) {
-    return words
-      .map((w) => w[0])
-      .join('')
-      .slice(0, 6)
-  }
-  const vowels = new Set(['a', 'e', 'i', 'o', 'u'])
-  const firstWord = words[0] ?? clean
-  const consonants: string[] = []
-  for (const ch of firstWord) {
-    if (!vowels.has(ch) && /[a-z]/.test(ch)) consonants.push(ch)
-  }
-  if (consonants.length >= 3) return consonants.slice(0, 3).join('')
-  if (consonants.length >= 2) return consonants.slice(0, 2).join('')
-  return firstWord.slice(0, 3)
-}
 
 type UnitRecord = {
   id: string
@@ -150,6 +89,7 @@ type ImportRow = {
 }
 
 export type ProductUnitsManagerProps = {
+  showImport?: boolean
   accessToken: string
   canManage?: boolean
 }
@@ -361,7 +301,7 @@ function UnitForm({
     setCodePreview(resolveUniqueCodePreview(resolvedName, existingCodes, selected?.code))
     setSymbolPreview(resolvedSymbol)
     if (!selected && mode === 'create' && resolvedName) {
-      const initial = suggestUnitAbbreviation(resolvedName)
+      const initial = suggestUnitSymbol(resolvedName)
       if (initial) {
         setSymbolPreview(initial)
       }
@@ -403,7 +343,7 @@ function UnitForm({
               onInput={(e) => {
                 setCodePreview(resolveUniqueCodePreview(e.currentTarget.value, existingCodes, selected?.code))
                 if (!symbolEditedRef.current) {
-                  const next = suggestUnitAbbreviation(e.currentTarget.value)
+                  const next = suggestUnitSymbol(e.currentTarget.value)
                   if (next) setSymbolPreview(next)
                 }
               }}
@@ -790,7 +730,7 @@ function UnitImportDialog({
   ) : null
 }
 
-export function ProductUnitsManager({ accessToken, canManage }: ProductUnitsManagerProps) {
+export function ProductUnitsManager({ accessToken, canManage, showImport = true, }: ProductUnitsManagerProps) {
   const [records, setRecords] = useState<UnitRecord[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -1037,7 +977,7 @@ export function ProductUnitsManager({ accessToken, canManage }: ProductUnitsMana
                   <Plus className="h-4 w-4" />
                   Nueva unidad
                 </Button>
-                <Button
+                {showImport ? (<Button
                   type="button"
                   variant="outline"
                   onClick={() => setIsImportOpen(true)}
@@ -1046,7 +986,7 @@ export function ProductUnitsManager({ accessToken, canManage }: ProductUnitsMana
                 >
                   <Upload className="h-4 w-4" />
                   Importar Excel / CSV
-                </Button>
+                </Button>) : null}
               </div>
 
               <DropdownMenu>
@@ -1104,7 +1044,7 @@ export function ProductUnitsManager({ accessToken, canManage }: ProductUnitsMana
                       key={record.id}
                       type="button"
                       className={`flex w-full items-start justify-between gap-3 rounded-lg border px-3 py-2 text-left transition-colors ${
-                        isSelected ? 'border-primary/40 bg-primary/5' : 'border-transparent hover:bg-muted/40'
+                        isSelected ? 'border-primary/40 bg-primary/5' : 'border-border hover:bg-muted/40'
                       }`}
                       onClick={() => setSelectedId(record.id)}
                     >

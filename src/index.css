@@ -45,6 +45,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: 222 47% 11%;
     --foreground: 210 40% 98%;
 
@@ -98,6 +99,16 @@
 
   body {
     @apply bg-background text-foreground font-sans antialiased;
+  }
+
+  .dark :is(input:not([type='checkbox']):not([type='radio']), textarea, select) {
+    color-scheme: dark;
+    color: hsl(var(--foreground));
+  }
+
+  .dark :is(input, textarea, select)::placeholder {
+    color: hsl(var(--muted-foreground));
+    opacity: 1;
   }
 
   h1,

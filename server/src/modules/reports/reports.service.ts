@@ -8,6 +8,9 @@ import {
 } from '@prisma/client'
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
+import { resolveReportPeriod } from '../../lib/reportPeriod.js'
+import { getDateKeyInTimeZone } from '../../lib/timeZoneDate.js'
+import { canViewCompanyReports } from '../../shared/reportAccess.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
 
 type ReportsFilters = {
@@ -26,54 +29,26 @@ function decimalToNumber(value: Prisma.Decimal | number | null | undefined) {
   return Number(value ?? 0)
 }
 
-function startOfDay(date: Date) {
-  const normalized = new Date(date)
-  normalized.setHours(0, 0, 0, 0)
-  return normalized
-}
-
-function endOfDay(date: Date) {
-  const normalized = new Date(date)
-  normalized.setHours(23, 59, 59, 999)
-  return normalized
-}
-
-function parseDateInput(value: string, label: string) {
-  const parsed = new Date(value)
-  if (Number.isNaN(parsed.getTime())) {
-    throw createHttpError(400, `La fecha ${label} no es válida.`)
-  }
-  return parsed
-}
-
 function formatDate(value: Date) {
   return value.toISOString().slice(0, 10)
 }
 
 async function getReportContext(filters: ReportsFilters, request: FastifyRequest) {
-  const { branchId } = await requireBranchAuthContext(request)
-
-  if (filters.branchId && filters.branchId !== branchId) {
-    throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
+  const ctx = await requireBranchAuthContext(request)
+  const admin = canViewCompanyReports(ctx.roles)
+  if (!admin && filters.branchId && filters.branchId !== ctx.branchId) {
+    throw createHttpError(403, 'Solo puedes consultar reportes de tu sucursal.')
   }
-  const today = startOfDay(new Date())
-  const defaultFrom = new Date(today)
-  defaultFrom.setDate(defaultFrom.getDate() - 30)
-
-  const from = filters.from ? startOfDay(parseDateInput(filters.from, 'desde')) : defaultFrom
-  const to = filters.to ? endOfDay(parseDateInput(filters.to, 'hasta')) : endOfDay(today)
-
-  if (from > to) {
-    throw createHttpError(400, 'El rango de fechas es inválido.')
-  }
-
+  const branchId = admin ? filters.branchId : ctx.branchId
+  const { from, to } = resolveReportPeriod(filters)
   const branches = await prisma.sucursal.findMany({
-    where: { deletedAt: null, activo: true },
-    select: { id: true, nombre: true, codigo: true },
-    orderBy: { nombre: 'asc' },
+    where: { deletedAt: null, activo: true, empresaId: ctx.companyId, ...(admin ? {} : { id: ctx.branchId }) },
+    select: { id: true, nombre: true, codigo: true }, orderBy: { nombre: 'asc' },
   })
-
-  return { branchId, from, to, branches }
+  if (branchId && !branches.some((branch) => branch.id === branchId)) {
+    throw createHttpError(403, 'La sucursal no está disponible en tu empresa.')
+  }
+  return { branchId, companyId: ctx.companyId, from, to, branches }
 }
 
 function roundMoney(value: number) {
@@ -89,12 +64,13 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
   await requirePermission(request, 'reportes.read')
   await getAuthenticatedUserId(request)
 
-  const { branchId, from, to, branches } = await getReportContext(filters, request)
+  const { branchId, companyId, from, to, branches } = await getReportContext(filters, request)
 
   const salesWhere: Prisma.VentaWhereInput = {
     deletedAt: null,
     fechaEmision: { gte: from, lte: to },
     estado: { not: EstadoVenta.ANULADA },
+    sucursal: { empresaId: companyId },
     ...(branchId ? { sucursalId: branchId } : {}),
   }
 
@@ -102,6 +78,7 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
     deletedAt: null,
     fechaEmision: { gte: from, lte: to },
     estado: { not: EstadoCompra.ANULADA },
+    sucursal: { empresaId: companyId },
     ...(branchId ? { sucursalId: branchId } : {}),
   }
 
@@ -145,6 +122,8 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
           total: true,
           saldoPendiente: true,
           estado: true,
+          proveedorNombre: true,
+          proveedorNumeroDocumento: true,
           proveedor: { select: { razonSocial: true, numeroDocumento: true } },
         },
         orderBy: { fechaEmision: 'desc' },
@@ -154,7 +133,8 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
         where: {
           deletedAt: null,
           estado: 'ACTIVO',
-          ...(branchId ? { sucursalId: branchId } : {}),
+          sucursal: { empresaId: companyId },
+    ...(branchId ? { sucursalId: branchId } : {}),
           fechaVencimiento: { lte: new Date(to.getTime() + 1000 * 60 * 60 * 24 * 30) },
           stockDisponible: { gt: 0 },
         },
@@ -182,7 +162,7 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
 
   const salesByDayMap = new Map<string, { date: string; total: number; operations: number }>()
   for (const sale of recentSales) {
-    const day = formatDate(sale.fechaEmision)
+    const day = getDateKeyInTimeZone(sale.fechaEmision)
     const current = salesByDayMap.get(day) ?? { date: day, total: 0, operations: 0 }
     current.total += decimalToNumber(sale.total)
     current.operations += 1
@@ -209,8 +189,8 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
 
   return {
     period: {
-      from: formatDate(from),
-      to: formatDate(to),
+      from: getDateKeyInTimeZone(from),
+      to: getDateKeyInTimeZone(to),
     },
     summary: {
       salesTotal,
@@ -237,8 +217,10 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
     purchases: purchases.map((purchase) => ({
       id: purchase.id,
       issuedAt: purchase.fechaEmision.toISOString(),
-      supplierName: purchase.proveedor.razonSocial,
-      supplierDocument: purchase.proveedor.numeroDocumento,
+      supplierName:
+        purchase.proveedor?.razonSocial ?? purchase.proveedorNombre ?? 'Proveedor ocasional',
+      supplierDocument:
+        purchase.proveedor?.numeroDocumento ?? purchase.proveedorNumeroDocumento ?? null,
       total: decimalToNumber(purchase.total),
       pending: decimalToNumber(purchase.saldoPendiente),
       status: purchase.estado,
@@ -264,12 +246,13 @@ export async function getReportsOverview(filters: ReportsFilters, request: Fasti
 export async function getSalesReport(filters: ReportsFilters, request: FastifyRequest) {
   await requirePermission(request, 'reportes.read')
   await getAuthenticatedUserId(request)
-  const { branchId, from, to, branches } = await getReportContext(filters, request)
+  const { branchId, companyId, from, to, branches } = await getReportContext(filters, request)
 
   const salesWhere: Prisma.VentaWhereInput = {
     deletedAt: null,
     fechaEmision: { gte: from, lte: to },
     estado: { not: EstadoVenta.ANULADA },
+    sucursal: { empresaId: companyId },
     ...(branchId ? { sucursalId: branchId } : {}),
   }
 
@@ -317,7 +300,7 @@ export async function getSalesReport(filters: ReportsFilters, request: FastifyRe
 
   const byDayMap = new Map<string, { date: string; total: number; operations: number }>()
   for (const row of salesRows) {
-    const day = formatDate(row.fechaEmision)
+    const day = getDateKeyInTimeZone(row.fechaEmision)
     const current = byDayMap.get(day) ?? { date: day, total: 0, operations: 0 }
     current.total += decimalToNumber(row.total)
     current.operations += 1
@@ -342,7 +325,7 @@ export async function getSalesReport(filters: ReportsFilters, request: FastifyRe
   const byPaymentMethod = Array.from(byPaymentMap.values()).sort((a, b) => b.amount - a.amount)
 
   return {
-    period: { from: formatDate(from), to: formatDate(to) },
+    period: { from: getDateKeyInTimeZone(from), to: getDateKeyInTimeZone(to) },
     summary: {
       salesTotal,
       salesCount,
@@ -367,12 +350,13 @@ export async function getSalesReport(filters: ReportsFilters, request: FastifyRe
 
 export async function getPurchasesReport(filters: ReportsFilters, request: FastifyRequest) {
   await getAuthenticatedUserId(request)
-  const { branchId, from, to, branches } = await getReportContext(filters, request)
+  const { branchId, companyId, from, to, branches } = await getReportContext(filters, request)
 
   const purchaseWhere: Prisma.CompraWhereInput = {
     deletedAt: null,
     fechaEmision: { gte: from, lte: to },
     estado: { not: EstadoCompra.ANULADA },
+    sucursal: { empresaId: companyId },
     ...(branchId ? { sucursalId: branchId } : {}),
   }
 
@@ -387,6 +371,8 @@ export async function getPurchasesReport(filters: ReportsFilters, request: Fasti
         estado: true,
         total: true,
         saldoPendiente: true,
+        proveedorNombre: true,
+        proveedorNumeroDocumento: true,
         proveedor: { select: { razonSocial: true, numeroDocumento: true } },
       },
       orderBy: { fechaEmision: 'desc' },
@@ -398,7 +384,7 @@ export async function getPurchasesReport(filters: ReportsFilters, request: Fasti
   const outstanding = decimalToNumber(purchaseAggregate._sum.saldoPendiente)
 
   return {
-    period: { from: formatDate(from), to: formatDate(to) },
+    period: { from: getDateKeyInTimeZone(from), to: getDateKeyInTimeZone(to) },
     summary: {
       purchasesTotal: total,
       purchasesCount: purchaseCount,
@@ -407,8 +393,10 @@ export async function getPurchasesReport(filters: ReportsFilters, request: Fasti
     rows: purchases.map((purchase) => ({
       id: purchase.id,
       issuedAt: purchase.fechaEmision.toISOString(),
-      supplierName: purchase.proveedor.razonSocial,
-      supplierDocument: purchase.proveedor.numeroDocumento,
+      supplierName:
+        purchase.proveedor?.razonSocial ?? purchase.proveedorNombre ?? 'Proveedor ocasional',
+      supplierDocument:
+        purchase.proveedor?.numeroDocumento ?? purchase.proveedorNumeroDocumento ?? null,
       total: decimalToNumber(purchase.total),
       pending: decimalToNumber(purchase.saldoPendiente),
       status: purchase.estado,
@@ -420,12 +408,13 @@ export async function getPurchasesReport(filters: ReportsFilters, request: Fasti
 export async function getInventoryReport(filters: ReportsFilters, request: FastifyRequest) {
   await requirePermission(request, 'reportes.read')
   await getAuthenticatedUserId(request)
-  const { branchId, to, branches } = await getReportContext(filters, request)
+  const { branchId, companyId, to, branches } = await getReportContext(filters, request)
   const expiringUntil = new Date(to.getTime() + 1000 * 60 * 60 * 24 * 30)
 
   const lotWhere: Prisma.LoteWhereInput = {
     deletedAt: null,
     estado: 'ACTIVO',
+    sucursal: { empresaId: companyId },
     ...(branchId ? { sucursalId: branchId } : {}),
   }
 
@@ -463,12 +452,13 @@ export async function getInventoryReport(filters: ReportsFilters, request: Fasti
       prisma.inventario.findMany({
         where: {
           deletedAt: null,
-          ...(branchId ? { sucursalId: branchId } : {}),
+          sucursal: { empresaId: companyId },
+    ...(branchId ? { sucursalId: branchId } : {}),
         },
         select: { productoId: true, stockMinimo: true },
       }),
       prisma.producto.findMany({
-        where: { deletedAt: null, estado: 'ACTIVO' },
+        where: { deletedAt: null, estado: 'ACTIVO', empresaId: companyId },
         select: {
           id: true,
           nombre: true,
@@ -535,13 +525,13 @@ export async function getInventoryReport(filters: ReportsFilters, request: Fasti
 
 export async function getCashierReport(filters: ReportsFilters, request: FastifyRequest) {
   await getAuthenticatedUserId(request)
-  const { branchId, from, to, branches } = await getReportContext(filters, request)
+  const { branchId, companyId, from, to, branches } = await getReportContext(filters, request)
 
   const movements = await prisma.movimientoCaja.findMany({
     where: {
       deletedAt: null,
       fechaMovimiento: { gte: from, lte: to },
-      ...(branchId ? { aperturaCaja: { caja: { sucursalId: branchId } } } : {}),
+      aperturaCaja: { caja: { sucursal: { empresaId: companyId }, ...(branchId ? { sucursalId: branchId } : {}) } },
     },
     select: {
       tipo: true,
@@ -557,6 +547,7 @@ export async function getCashierReport(filters: ReportsFilters, request: Fastify
     deletedAt: null,
     fechaEmision: { gte: from, lte: to },
     estado: { not: EstadoVenta.ANULADA },
+    sucursal: { empresaId: companyId },
     ...(branchId ? { sucursalId: branchId } : {}),
   }
 
@@ -698,7 +689,7 @@ export async function getCashierReport(filters: ReportsFilters, request: Fastify
     where: {
       deletedAt: null,
       fechaApertura: { gte: from, lte: to },
-      ...(branchId ? { caja: { sucursalId: branchId } } : {}),
+      caja: { sucursal: { empresaId: companyId }, ...(branchId ? { sucursalId: branchId } : {}) },
     },
     select: {
       id: true,
@@ -723,7 +714,7 @@ export async function getCashierReport(filters: ReportsFilters, request: Fastify
     where: {
       deletedAt: null,
       fechaArqueo: { gte: from, lte: to },
-      ...(branchId ? { aperturaCaja: { caja: { sucursalId: branchId } } } : {}),
+      aperturaCaja: { caja: { sucursal: { empresaId: companyId }, ...(branchId ? { sucursalId: branchId } : {}) } },
     },
     select: {
       id: true,
@@ -751,7 +742,7 @@ export async function getCashierReport(filters: ReportsFilters, request: Fastify
   })
 
   return {
-    period: { from: formatDate(from), to: formatDate(to) },
+    period: { from: getDateKeyInTimeZone(from), to: getDateKeyInTimeZone(to) },
     summary: {
       inflows: roundMoney(inflows),
       outflows: roundMoney(outflows),

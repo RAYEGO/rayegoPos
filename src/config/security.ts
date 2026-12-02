@@ -10,10 +10,13 @@ export type SecurityTimeoutSettings = {
   accessTokenExpiryBufferMs: number
 }
 
+const DEV_SESSION_WARNING_COUNTDOWN_MS = 10 * 1000
+
 export const DEFAULT_SECURITY_TIMEOUTS: SecurityTimeoutSettings = import.meta.env.DEV
   ? {
-      idleTimeoutMs: 30 * 1000,
-      warningCountdownMs: 10 * 1000,
+      // El aviso se abre cuando el tiempo restante llega a la cuenta regresiva.
+      idleTimeoutMs: 5 * 60 * 1000 + DEV_SESSION_WARNING_COUNTDOWN_MS,
+      warningCountdownMs: DEV_SESSION_WARNING_COUNTDOWN_MS,
       accessTokenExpiryBufferMs: 60 * 1000,
     }
   : {

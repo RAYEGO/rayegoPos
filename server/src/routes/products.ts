@@ -1,6 +1,10 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { EstadoProducto } from '@prisma/client'
+import { masterWorkbookSchema } from '../shared/productMasterWorkbook.js'
+import { importCentralCatalogProduct, listCompanyCentralCatalog } from '../modules/products/central-catalog.service.js'
+import { getMasterWorkbook, previewMasterWorkbookImport, importMasterWorkbook } from '../modules/products/masterWorkbook.service.js'
+import { exportCompanyCatalogForAdminPos } from '../modules/products/companyCatalogExport.service.js'
 import {
   createProduct,
   deleteProduct,
@@ -203,6 +207,22 @@ const masterUnitSchema = z.object({
 })
 
 export async function productRoutes(app: FastifyInstance) {
+  app.get('/export-central-catalog', async (request) => exportCompanyCatalogForAdminPos(request))
+  app.get('/central-catalog', async (request) => listCompanyCentralCatalog(request))
+  app.post('/central-catalog/:id/import', async (request) => {
+    const params = z.object({ id: z.string().uuid() }).parse(request.params)
+    return importCentralCatalogProduct(params.id, request)
+  })
+
+  app.get('/masters/workbook', async (request) => getMasterWorkbook(request))
+  app.post('/masters/workbook/preview', { bodyLimit: 5 * 1024 * 1024 }, async (request) => {
+    const { rows } = masterWorkbookSchema.parse(request.body)
+    return previewMasterWorkbookImport(request, rows)
+  })
+  app.post('/masters/workbook/import', { bodyLimit: 5 * 1024 * 1024 }, async (request) => {
+    const { rows } = masterWorkbookSchema.parse(request.body)
+    return importMasterWorkbook(request, rows)
+  })
   app.get('/', async (request) => {
     const query = listProductsQuerySchema.parse(request.query)
     try {

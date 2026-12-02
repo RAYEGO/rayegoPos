@@ -3,6 +3,7 @@ import { z } from 'zod'
 import {
   createUser,
   createUserSchema,
+  listBranchesForUserModule,
   listUsersForCompany,
   removeOrDeactivateUser,
   updateUser,
@@ -13,8 +14,16 @@ const userIdParamSchema = z.object({
   id: z.string().uuid('Usuario inválido.'),
 })
 
+const listUsersQuerySchema = z.object({
+  archived: z.enum(['1', '0']).optional(),
+})
+
 export const usersRoutes: FastifyPluginAsync = async (app) => {
-  app.get('/', async (request) => listUsersForCompany(request))
+  app.get('/', async (request) => {
+    const query = listUsersQuerySchema.parse(request.query)
+    return listUsersForCompany(request, query.archived === '1')
+  })
+  app.get('/branches', async (request) => listBranchesForUserModule(request))
 
   app.post('/', async (request) => {
     const body = createUserSchema.parse(request.body)

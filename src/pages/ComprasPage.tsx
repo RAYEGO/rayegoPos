@@ -1,16 +1,18 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form'
-import { useNavigate } from 'react-router-dom'
 import { z } from 'zod'
 import {
   ChevronDown,
   ClipboardCheck,
+  ClipboardList,
+  Banknote,
   CreditCard,
   Edit3,
   Eye,
   FileDown,
   FileSpreadsheet,
+  Building2,
   Loader2,
   PackageCheck,
   PackageOpen,
@@ -20,6 +22,7 @@ import {
   Search,
   Share2,
   ShoppingCart,
+  Smartphone,
   Trash2,
   Truck,
   Wallet,
@@ -34,6 +37,7 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import {
@@ -45,14 +49,6 @@ import {
 } from '@/components/ui/select'
 import { SidePanel, SidePanelClose, SidePanelContent } from '@/components/ui/side-panel'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
   Table,
   TableBody,
   TableCell,
@@ -62,13 +58,14 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
-import { FormPaymentMethodTwoLevelSelect } from '@/components/ui/payment-method-selector'
+import { PaymentMethodButtons } from '@/components/ui/payment-method-buttons'
 import { useAuth } from '@/hooks/useAuth'
+import { useAuthorization } from '@/hooks/useAuthorization'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
-import { cashierService } from '@/services/cashierService'
 import { purchasesService } from '@/services/purchasesService'
-import { paths } from '@/routes/paths'
+import { fundsService } from '@/services/fundsService'
+import type { FundsResponse } from '@/types/funds'
 import {
   buildPackagingSummary,
   buildPurchasePresentationChain,
@@ -78,6 +75,7 @@ import {
 import type {
   CreatePurchaseReceptionPayload,
   CreatePurchaseOrderPayload,
+  PurchaseDocumentType,
   PurchaseFinancialStatus,
   PurchaseLogisticsStatus,
   PurchaseOrderDetail,
@@ -87,7 +85,6 @@ import type {
   ReceivePurchaseItemPayload,
   ReturnPurchaseItemPayload,
 } from '@/types/purchases'
-import type { CreateCashMovementPayload } from '@/types/cashier'
 import { toast } from 'sonner'
 import { PurchaseOrderDocument } from '@/components/purchases/PurchaseOrderDocument'
 import {
@@ -97,27 +94,114 @@ import {
   sharePurchaseOrder,
 } from '@/utils/purchaseDocument'
 import { formatCurrency, formatQuantity } from '@/lib/utils'
+import {
+  PURCHASE_IGV_MAX_RATE,
+  PURCHASE_LINE_DEFAULT_TAX,
+  applyPurchaseIgvAffectation,
+  computePurchaseLineTotals,
+  isPurchaseIgvRateEditable,
+} from '@/utils/purchaseTax'
 
-const createPurchaseSchema = z.object({
-  proveedorId: z.string().uuid({ message: 'Selecciona un proveedor.' }),
-  fechaEmision: z.string().min(1, 'Ingresa la fecha de emisión.'),
-  fechaRecepcion: z.string().optional(),
-  estado: z.enum(['BORRADOR', 'REGISTRADA']),
-  observaciones: z.string().max(255).optional(),
-  items: z
-    .array(
-      z.object({
-        productoId: z.string().uuid({ message: 'Selecciona un producto.' }),
-        cantidad: z.number().int().positive('La cantidad debe ser mayor a 0.'),
-        costoUnitario: z.number().nonnegative('El costo debe ser mayor o igual a 0.'),
-        porcentajeImpuesto: z
-          .number()
-          .min(0, 'El impuesto no puede ser negativo.')
-          .max(100, 'El impuesto no puede superar 100.'),
-      }),
-    )
-    .min(1, 'Agrega al menos una línea.'),
-})
+const PURCHASE_DOCUMENT_TYPE_OPTIONS: Array<{ value: PurchaseDocumentType; label: string }> = [
+  { value: 'RUC', label: 'RUC' },
+  { value: 'DNI', label: 'DNI' },
+  { value: 'CE', label: 'Carné de extranjería' },
+  { value: 'PASAPORTE', label: 'Pasaporte' },
+  { value: 'OTRO', label: 'Otro documento' },
+]
+
+// Texto con el que el backend reemplaza el nombre cuando la compra ocasional no lo tiene.
+const OCCASIONAL_SUPPLIER_FALLBACK = 'Proveedor ocasional'
+
+const createPurchaseSchema = z
+  .object({
+    modalidadProveedor: z.enum(['REGISTRADO', 'OCASIONAL']),
+    proveedorId: z.string().optional(),
+    proveedorOcasionalNombre: z.string().max(200, 'Máximo 200 caracteres.').optional(),
+    proveedorOcasionalTipoDocumento: z.enum(['DNI', 'RUC', 'CE', 'PASAPORTE', 'OTRO']).optional(),
+    proveedorOcasionalNumeroDocumento: z.string().max(20, 'Máximo 20 caracteres.').optional(),
+    guardarProveedor: z.boolean(),
+    fechaEmision: z.string().min(1, 'Ingresa la fecha de emisión.'),
+    fechaRecepcion: z.string().optional(),
+    estado: z.enum(['BORRADOR', 'REGISTRADA']),
+    observaciones: z.string().max(255).optional(),
+    items: z
+      .array(
+        z
+          .object({
+            productoId: z.string().uuid({ message: 'Selecciona un producto.' }),
+            cantidad: z.number().int().positive('La cantidad debe ser mayor a 0.'),
+            costoUnitario: z.number().nonnegative('El costo debe ser mayor o igual a 0.'),
+            afectacionIgv: z.enum(['GRAVADO', 'EXONERADO']),
+            porcentajeImpuesto: z
+              .number()
+              .min(0, 'El impuesto no puede ser negativo.')
+              .max(100, 'El impuesto no puede superar 100.')
+              .optional(),
+          })
+          .superRefine((item, ctx) => {
+            // La afectación y la tasa son conceptos distintos pero deben ser coherentes:
+            // una línea exonerada nunca lleva tasa configurada.
+            if (item.afectacionIgv === 'EXONERADO' && (item.porcentajeImpuesto ?? 0) !== 0) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['porcentajeImpuesto'],
+                message: 'Una línea exonerada debe tener una tasa de 0 %.',
+              })
+            }
+          }),
+      )
+      .min(1, 'Agrega al menos una línea.'),
+  })
+  .superRefine((values, ctx) => {
+    if (values.modalidadProveedor === 'REGISTRADO') {
+      if (!values.proveedorId || !z.string().uuid().safeParse(values.proveedorId).success) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['proveedorId'],
+          message: 'Selecciona un proveedor.',
+        })
+      }
+      return
+    }
+
+    const nombre = values.proveedorOcasionalNombre?.trim() ?? ''
+    const tipoDocumento = values.proveedorOcasionalTipoDocumento
+    const numeroDocumento = values.proveedorOcasionalNumeroDocumento?.trim() ?? ''
+
+    if (tipoDocumento && !numeroDocumento) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['proveedorOcasionalNumeroDocumento'],
+        message: 'Ingresa el número de documento.',
+      })
+    }
+
+    if (!tipoDocumento && numeroDocumento) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['proveedorOcasionalTipoDocumento'],
+        message: 'Selecciona el tipo de documento.',
+      })
+    }
+
+    if (values.guardarProveedor) {
+      if (!nombre) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['proveedorOcasionalNombre'],
+          message: 'Ingresa el nombre o razón social para guardarlo en el padrón.',
+        })
+      }
+      if (!tipoDocumento || !numeroDocumento) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['proveedorOcasionalNumeroDocumento'],
+          message: 'Indica tipo y número de documento para guardarlo en el padrón.',
+        })
+      }
+    }
+  })
 
 type CreatePurchaseFormValues = z.infer<typeof createPurchaseSchema>
 
@@ -143,6 +227,7 @@ const returnPurchaseSchema = z.object({
 type ReturnPurchaseFormValues = z.infer<typeof returnPurchaseSchema>
 
 const registerPaymentSchema = z.object({
+  fondoId: z.string().uuid('Selecciona el fondo para pagar.'),
   formaPagoId: z.string().uuid({ message: 'Selecciona una forma de pago.' }),
   fechaPago: z.string().min(1, 'Ingresa la fecha de pago.'),
   monto: z.number().positive('El monto debe ser mayor a 0.'),
@@ -151,16 +236,6 @@ const registerPaymentSchema = z.object({
 })
 
 type RegisterPaymentFormValues = z.infer<typeof registerPaymentSchema>
-
-const registerCashIncomeSchema = z.object({
-  paymentMethodId: z.string().min(1, 'Selecciona un medio de dinero.'),
-  amount: z.number().positive('El monto debe ser mayor a 0.'),
-  concept: z.string().min(1, 'Selecciona un motivo de ingreso.').max(120),
-  reference: z.string().max(120).optional(),
-  observations: z.string().max(255).optional(),
-})
-
-type RegisterCashIncomeFormValues = z.infer<typeof registerCashIncomeSchema>
 
 type LoteReceiptDraft = {
   id: string
@@ -210,7 +285,12 @@ const RECEPTION_LOTES_DEFAULT_LIMIT = 5
 const today = new Date().toISOString().slice(0, 10)
 
 const defaultFormValues: CreatePurchaseFormValues = {
+  modalidadProveedor: 'REGISTRADO',
   proveedorId: '',
+  proveedorOcasionalNombre: '',
+  proveedorOcasionalTipoDocumento: undefined,
+  proveedorOcasionalNumeroDocumento: '',
+  guardarProveedor: false,
   fechaEmision: today,
   fechaRecepcion: '',
   estado: 'REGISTRADA',
@@ -236,19 +316,12 @@ const defaultReturnFormValues: ReturnPurchaseFormValues = {
 }
 
 const defaultPaymentFormValues: RegisterPaymentFormValues = {
+  fondoId: '',
   formaPagoId: '',
   fechaPago: new Date().toISOString().slice(0, 10),
   monto: 0,
   referenciaExterna: '',
   observaciones: '',
-}
-
-const defaultCashIncomeFormValues: RegisterCashIncomeFormValues = {
-  paymentMethodId: '',
-  amount: 0,
-  concept: 'Fondo adicional',
-  reference: '',
-  observations: '',
 }
 
 function formatDate(value: string | null) {
@@ -340,7 +413,15 @@ function getReceiptStatusVariant(status: PurchaseReceiptStatus) {
 
 export function ComprasPage() {
   const { session } = useAuth()
-  const navigate = useNavigate()
+  const { can } = useAuthorization()
+  const canManagePurchases = can('compras.manage') && Boolean(session?.user.roles.some(
+    (role) => ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role),
+  ))
+  const isPurchaseSupervisor = session?.user.roles.some(
+    (role) => role === 'SUPERVISOR_BOTICA' || role === 'SUPERVISOR',
+  )
+  const canReceivePurchases = can('compras.read') && (canManagePurchases || isPurchaseSupervisor)
+  const canManageSuppliers = can('proveedores.manage')
   const accessToken = session?.accessToken ?? ''
   const activeBranchName = session?.user.branchName ?? ''
   const handleUnauthorized = useHandleUnauthorized('ComprasPage')
@@ -371,6 +452,10 @@ export function ComprasPage() {
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false)
   const [isPaying, setIsPaying] = useState(false)
   const [selectedPaymentOrderId, setSelectedPaymentOrderId] = useState<string | null>(null)
+  const [paymentFunds, setPaymentFunds] = useState<FundsResponse | null>(null)
+  const [paymentFundsError, setPaymentFundsError] = useState('')
+  const paymentIntent = useRef<{ signature: string; key: string } | null>(null)
+  const paymentBusy = useRef(false)
   const [isOrderReceiveDialogOpen, setIsOrderReceiveDialogOpen] = useState(false)
   const [isClosingOrderReceipt, setIsClosingOrderReceipt] = useState(false)
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
@@ -378,20 +463,6 @@ export function ComprasPage() {
   const [isOrderSummaryDialogOpen, setIsOrderSummaryDialogOpen] = useState(false)
   const [selectedSummaryOrderId, setSelectedSummaryOrderId] = useState<string | null>(null)
   const [showSummary, setShowSummary] = useState(false)
-  const [isCashShortageDialogOpen, setIsCashShortageDialogOpen] = useState(false)
-  const [cashShortage, setCashShortage] = useState<{
-    openingId: string
-    available: number
-    required: number
-    missing: number
-  } | null>(null)
-  const [incomeMethodBalance, setIncomeMethodBalance] = useState<{
-    available: number
-    loading: boolean
-  } | null>(null)
-  const [isCashIncomeDialogOpen, setIsCashIncomeDialogOpen] = useState(false)
-  const [isRegisteringCashIncome, setIsRegisteringCashIncome] = useState(false)
-  const [isMissingCashDrawerDialogOpen, setIsMissingCashDrawerDialogOpen] = useState(false)
   const globalProductoSearchTextRef = useRef('')
   const [globalProductoSearchText, setGlobalProductoSearchText] = useState('')
   const [globalProductoSearchOpen, setGlobalProductoSearchOpen] = useState<boolean>(false)
@@ -417,11 +488,6 @@ export function ComprasPage() {
     defaultValues: defaultPaymentFormValues,
   })
 
-  const cashIncomeForm = useForm<RegisterCashIncomeFormValues>({
-    resolver: zodResolver(registerCashIncomeSchema),
-    defaultValues: defaultCashIncomeFormValues,
-  })
-
   const { fields, append, remove } = useFieldArray({
     control: form.control,
     name: 'items',
@@ -437,31 +503,23 @@ export function ComprasPage() {
       control: form.control,
       name: 'fechaEmision',
     }) ?? today
+  const watchedSupplierMode =
+    useWatch({
+      control: form.control,
+      name: 'modalidadProveedor',
+    }) ?? 'REGISTRADO'
+  const isOccasionalSupplier = watchedSupplierMode === 'OCASIONAL'
   const watchedReceivedUnits = Number(receiveForm.watch('cantidadRecibida')) || 0
   const watchedReservedUnits = Number(receiveForm.watch('stockReservado')) || 0
   const watchedBlockedUnits = Number(receiveForm.watch('stockBloqueado')) || 0
   const watchedReturnTarget = returnForm.watch('target')
   const watchedReturnQuantity = Number(returnForm.watch('quantity')) || 0
   const watchedPaymentMethodId = paymentForm.watch('formaPagoId')
+  const watchedFundId = paymentForm.watch('fondoId')
   const watchedPaymentAmount = Number(paymentForm.watch('monto')) || 0
-  const watchedIncomePaymentMethodId = cashIncomeForm.watch('paymentMethodId')
 
   const draftLineTotals = useMemo(
-    () =>
-      watchedItems.map((item) => {
-        const quantity = Number(item.cantidad)
-        const unitCost = Number(item.costoUnitario)
-        const taxRate = Number(item.porcentajeImpuesto)
-
-        const safeQuantity = Number.isFinite(quantity) ? quantity : 0
-        const safeUnitCost = Number.isFinite(unitCost) ? unitCost : 0
-        const safeTaxRate = Number.isFinite(taxRate) ? taxRate : 0
-        const subtotal = safeQuantity * safeUnitCost
-        const igv = subtotal * (safeTaxRate / 100)
-        const total = subtotal + igv
-
-        return { subtotal, igv, total }
-      }),
+    () => watchedItems.map((item) => computePurchaseLineTotals(item)),
     [watchedItems],
   )
 
@@ -548,68 +606,6 @@ export function ComprasPage() {
   }, [selectedViewOrderId, accessToken, loadDashboard])
 
   useEffect(() => {
-    if (!dashboard) {
-      return
-    }
-
-    const raw = window.sessionStorage.getItem('pos_pending_purchase_payment')
-    if (!raw) {
-      return
-    }
-
-    try {
-      const parsed = JSON.parse(raw) as {
-        orderId: string
-        values: RegisterPaymentFormValues
-      }
-      const order = dashboard.orders.find((entry) => entry.id === parsed.orderId)
-      if (!order) {
-        window.sessionStorage.removeItem('pos_pending_purchase_payment')
-        return
-      }
-
-      setSelectedPaymentOrderId(order.id)
-      paymentForm.reset(parsed.values)
-      setIsPaymentDialogOpen(true)
-      window.sessionStorage.removeItem('pos_pending_purchase_payment')
-    } catch {
-      window.sessionStorage.removeItem('pos_pending_purchase_payment')
-    }
-  }, [dashboard, paymentForm])
-
-  useEffect(() => {
-    if (!isCashIncomeDialogOpen || !watchedIncomePaymentMethodId || !accessToken) {
-      setIncomeMethodBalance(null)
-      return
-    }
-
-    let cancelled = false
-    setIncomeMethodBalance({ available: 0, loading: true })
-
-    async function run() {
-      try {
-        const activeDrawer = await cashierService.getActiveDrawer(
-          accessToken,
-          watchedIncomePaymentMethodId,
-        )
-        if (cancelled) return
-        setIncomeMethodBalance({
-          available: Number(activeDrawer.expectedAmount.toFixed(2)),
-          loading: false,
-        })
-      } catch {
-        if (cancelled) return
-        setIncomeMethodBalance({ available: 0, loading: false })
-      }
-    }
-
-    void run()
-    return () => {
-      cancelled = true
-    }
-  }, [watchedIncomePaymentMethodId, isCashIncomeDialogOpen, accessToken])
-
-  useEffect(() => {
     setOrdersPage(1)
   }, [search, logisticsStatusFilter])
 
@@ -653,7 +649,8 @@ export function ComprasPage() {
     products: dashboard?.options?.products ?? [],
   }
 
-  const canCreateOrders = options.branches.length > 0 && options.suppliers.length > 0
+  // La compra rápida no exige proveedor registrado: sólo se necesita una sucursal activa.
+  const canCreateOrders = options.branches.length > 0
 
   const receiveAvailableUnits = Math.max(
     0,
@@ -751,8 +748,17 @@ export function ComprasPage() {
       return
     }
 
+    const isOccasional = values.modalidadProveedor === 'OCASIONAL'
     const payload: CreatePurchaseOrderPayload = {
-      proveedorId: values.proveedorId,
+      proveedorId: isOccasional ? null : values.proveedorId,
+      proveedorOcasional: isOccasional
+        ? {
+            nombre: values.proveedorOcasionalNombre?.trim() || undefined,
+            tipoDocumento: values.proveedorOcasionalTipoDocumento,
+            numeroDocumento: values.proveedorOcasionalNumeroDocumento?.trim() || undefined,
+          }
+        : undefined,
+      guardarProveedor: isOccasional ? Boolean(values.guardarProveedor) : undefined,
       fechaEmision: values.fechaEmision,
       fechaRecepcion: values.fechaRecepcion?.trim() || undefined,
       estado: values.estado,
@@ -761,7 +767,10 @@ export function ComprasPage() {
         productoId: item.productoId,
         cantidad: Number(item.cantidad),
         costoUnitario: Number(item.costoUnitario),
-        porcentajeImpuesto: Number(item.porcentajeImpuesto),
+        afectacionIgv: item.afectacionIgv,
+        // Una línea exonerada viaja siempre con tasa 0, aunque el campo esté deshabilitado.
+        porcentajeImpuesto:
+          item.afectacionIgv === 'GRAVADO' ? Number(item.porcentajeImpuesto ?? 0) : 0,
       })),
     }
 
@@ -807,8 +816,20 @@ export function ComprasPage() {
 
     try {
       const detail = await purchasesService.getOrderById(accessToken, orderId)
+      const isOccasional = detail.supplierOrigin === 'OCASIONAL'
+      const snapshotName = detail.supplier.razonSocial?.trim() ?? ''
       const formValues: CreatePurchaseFormValues = {
-        proveedorId: detail.supplier.id,
+        modalidadProveedor: isOccasional ? 'OCASIONAL' : 'REGISTRADO',
+        proveedorId: detail.supplier.id ?? '',
+        proveedorOcasionalNombre:
+          isOccasional && snapshotName !== OCCASIONAL_SUPPLIER_FALLBACK ? snapshotName : '',
+        proveedorOcasionalTipoDocumento: isOccasional
+          ? (detail.supplier.tipoDocumento ?? undefined)
+          : undefined,
+        proveedorOcasionalNumeroDocumento: isOccasional
+          ? (detail.supplier.numeroDocumento ?? '')
+          : '',
+        guardarProveedor: false,
         fechaEmision: detail.fechaEmision ?? new Date().toISOString().slice(0, 10),
         fechaRecepcion: detail.fechaRecepcionEsperada ?? '',
         estado: (detail.order.status === 'BORRADOR' || detail.order.status === 'REGISTRADA'
@@ -819,6 +840,7 @@ export function ComprasPage() {
           productoId: item.productId,
           cantidad: item.presentationQuantity,
           costoUnitario: item.unitCostPresentation,
+          afectacionIgv: item.afectacionIgv,
           porcentajeImpuesto: item.taxRate,
         })),
       }
@@ -925,6 +947,7 @@ export function ComprasPage() {
 
     const payload: ReturnPurchaseItemPayload = {
       lotId: selectedReturnReceipt.lotId,
+      detalleCompraId: selectedReturnReceipt.id,
       target: values.target,
       quantity: Number(values.quantity),
       observaciones: values.observaciones?.trim() || undefined,
@@ -952,6 +975,8 @@ export function ComprasPage() {
   }
 
   function openPaymentDialog(order: PurchasesDashboardResponse['orders'][number]) {
+    if (!canManagePurchases) return
+    paymentIntent.current = null
     setSelectedPaymentOrderId(order.id)
     paymentForm.reset({
       ...defaultPaymentFormValues,
@@ -961,149 +986,88 @@ export function ComprasPage() {
     setIsPaymentDialogOpen(true)
   }
 
+  useEffect(() => {
+    if (!isPaymentDialogOpen || !accessToken) return
+    let current = true
+    setPaymentFunds(null)
+    setPaymentFundsError('')
+    void fundsService.getFunds(accessToken).then(
+      (result) => { if (current) setPaymentFunds(result) },
+      (error: unknown) => {
+        if (!current) return
+        if (error instanceof ApiError && error.status === 401) void handleUnauthorizedRef.current()
+        setPaymentFundsError(getApiErrorMessage(error))
+      },
+    )
+    return () => { current = false }
+  }, [isPaymentDialogOpen, accessToken])
+
+  const eligiblePaymentFunds = paymentFunds?.funds.filter(
+    (fund) => !fund.branchId || fund.branchId === selectedPaymentOrder?.branchId,
+  ) ?? []
+  const chosenPaymentFund = eligiblePaymentFunds.find((fund) => fund.id === watchedFundId)
+  const fundPaymentMethods = paymentFunds?.methods ?? []
+  const fundDigitalMethodBalances = fundPaymentMethods
+    .filter((method) => ['YAPE', 'PLIN', 'TRANSFERENCIA'].includes(method.code))
+    .map((method) => ({
+      ...method,
+      amount: chosenPaymentFund?.balances.find((balance) => balance.paymentMethodId === method.id)?.amount ?? 0,
+    }))
+  const fundCashBalance = chosenPaymentFund?.balances.find((balance) =>
+    fundPaymentMethods.some((method) => method.id === balance.paymentMethodId && method.code === 'EFECTIVO'),
+  )?.amount ?? 0
+  const fundDigitalTotal = fundDigitalMethodBalances.reduce((sum, method) => sum + method.amount, 0)
+  const availablePaymentBalance = chosenPaymentFund?.balances.find(
+    (balance) => balance.paymentMethodId === watchedPaymentMethodId,
+  )?.amount ?? 0
+
   async function handleRegisterPayment(values: RegisterPaymentFormValues) {
-    if (!accessToken || !selectedPaymentOrder) {
-      toast.error('La orden seleccionada no está disponible para pago.')
+    if (paymentBusy.current || !accessToken || !selectedPaymentOrder) return
+    const fund = eligiblePaymentFunds.find((entry) => entry.id === values.fondoId)
+    if (!fund) {
+      paymentForm.setError('fondoId', { message: 'Selecciona un fondo de esta compra.' })
       return
     }
-
-    const requiredAmount = Number(values.monto)
-
-    try {
-      const activeDrawer = await cashierService.getActiveDrawer(accessToken, values.formaPagoId)
-
-      if (activeDrawer.expectedAmount + 0.0001 < requiredAmount) {
-        const available = activeDrawer.expectedAmount
-        const missing = Number(Math.max(0, requiredAmount - available).toFixed(2))
-
-        setCashShortage({
-          openingId: activeDrawer.openingId,
-          available,
-          required: requiredAmount,
-          missing,
-        })
-        setIsCashShortageDialogOpen(true)
-        cashIncomeForm.reset({
-          ...defaultCashIncomeFormValues,
-          amount: missing,
-          reference: selectedPaymentOrder.code,
-        })
-        return
-      }
-    } catch (nextError) {
-      if (nextError instanceof ApiError && nextError.status === 401) {
-        await handleUnauthorizedRef.current(nextError.status, nextError.message, 'cashier.getActiveDrawer')
-        return
-      }
-
-      if (nextError instanceof ApiError && nextError.status === 404) {
-        setIsMissingCashDrawerDialogOpen(true)
-        return
-      }
-
-      toast.error(getApiErrorMessage(nextError))
+    const available = fund.balances.find((entry) => entry.paymentMethodId === values.formaPagoId)?.amount ?? 0
+    if (values.monto > available || values.monto > selectedPaymentOrder.adjustedPendingAmount) {
+      paymentForm.setError('monto', { message: values.monto > available
+        ? 'El fondo no tiene saldo suficiente en este medio de pago.'
+        : 'El pago supera el saldo pendiente de la compra.' })
       return
     }
-
-    const payload: RegisterPurchasePaymentPayload = {
+    const body = {
       compraId: selectedPaymentOrder.id,
+      fondoId: values.fondoId,
       formaPagoId: values.formaPagoId,
       fechaPago: values.fechaPago,
       monto: Number(values.monto),
       referenciaExterna: values.referenciaExterna?.trim() || undefined,
       observaciones: values.observaciones?.trim() || undefined,
     }
-
+    const signature = JSON.stringify(body)
+    if (paymentIntent.current?.signature !== signature) {
+      paymentIntent.current = { signature, key: crypto.randomUUID() }
+    }
+    const payload: RegisterPurchasePaymentPayload = { ...body, idempotencyKey: paymentIntent.current.key }
+    paymentBusy.current = true
     setIsPaying(true)
-
     try {
       await purchasesService.registerPayment(accessToken, payload)
-      toast.success('Pago registrado correctamente en cuentas por pagar.')
+      paymentIntent.current = null
       setIsPaymentDialogOpen(false)
       setSelectedPaymentOrderId(null)
       paymentForm.reset(defaultPaymentFormValues)
-      setIsCashShortageDialogOpen(false)
-      setCashShortage(null)
+      toast.success('Pago registrado y descontado del fondo seleccionado.')
       await loadDashboard()
-    } catch (nextError) {
-      if (nextError instanceof ApiError && nextError.status === 401) {
-        await handleUnauthorizedRef.current(nextError.status, nextError.message, 'purchases.registerPayment')
-        return
-      }
-
-      if (nextError instanceof ApiError && nextError.status === 409) {
-        try {
-          const activeDrawer = await cashierService.getActiveDrawer(accessToken, values.formaPagoId)
-          const available = activeDrawer.expectedAmount
-          const missing = Number(Math.max(0, requiredAmount - available).toFixed(2))
-
-          setCashShortage({
-            openingId: activeDrawer.openingId,
-            available,
-            required: requiredAmount,
-            missing,
-          })
-          setIsCashShortageDialogOpen(true)
-          cashIncomeForm.reset({
-            ...defaultCashIncomeFormValues,
-            amount: missing,
-            reference: selectedPaymentOrder.code,
-          })
-          return
-        } catch (drawerError) {
-          if (drawerError instanceof ApiError && drawerError.status === 404) {
-            setIsMissingCashDrawerDialogOpen(true)
-            return
-          }
-
-          toast.error(getApiErrorMessage(drawerError))
-          return
-        }
-      }
-
-      toast.error(getApiErrorMessage(nextError))
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) void handleUnauthorizedRef.current()
+      toast.error(getApiErrorMessage(error))
+      try {
+        setPaymentFunds(await fundsService.getFunds(accessToken))
+      } catch { /* El formulario conserva los datos del pago para reintentar. */ }
     } finally {
+      paymentBusy.current = false
       setIsPaying(false)
-    }
-  }
-
-  async function handleRegisterCashIncome(values: RegisterCashIncomeFormValues) {
-    if (!accessToken || !cashShortage) {
-      toast.error('No hay una caja activa disponible para registrar el ingreso.')
-      return
-    }
-    if (!values.paymentMethodId) {
-      toast.error('Selecciona el medio de dinero del ingreso.')
-      return
-    }
-
-    const payload: CreateCashMovementPayload = {
-      openingId: cashShortage.openingId,
-      type: 'INGRESO',
-      paymentMethodId: values.paymentMethodId,
-      amount: Number(values.amount),
-      concept: values.concept,
-      reference: values.reference?.trim() || undefined,
-      observations: values.observations?.trim() || undefined,
-    }
-
-    setIsRegisteringCashIncome(true)
-
-    try {
-      await cashierService.createMovement(accessToken, payload)
-      toast.success('Ingreso registrado. Puedes completar el pago al proveedor.')
-      setIsCashIncomeDialogOpen(false)
-      cashIncomeForm.reset(defaultCashIncomeFormValues)
-      await handleRegisterPayment(paymentForm.getValues())
-    } catch (nextError) {
-      if (nextError instanceof ApiError && nextError.status === 401) {
-        await handleUnauthorizedRef.current(nextError.status, nextError.message, 'cashier.createMovement')
-        return
-      }
-
-      toast.error(getApiErrorMessage(nextError))
-    } finally {
-      setIsRegisteringCashIncome(false)
     }
   }
 
@@ -1548,85 +1512,94 @@ export function ComprasPage() {
   }
 
   return (
-    <div className="space-y-4 p-4">
+    <div className="mx-auto w-full max-w-[1600px] space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-bold text-foreground">Compras</h1>
-        <Button variant="ghost" size="sm" onClick={() => setShowSummary(!showSummary)}>
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-bold text-foreground">
+            <ShoppingCart className="h-5 w-5 text-primary" /> Compras
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">Órdenes, recepciones y pagos a proveedores.</p>
+          {activeBranchName ? <p className="mt-2 inline-flex items-center gap-1.5 rounded-md border bg-muted/30 px-2 py-1 text-xs text-muted-foreground"><Building2 className="h-3.5 w-3.5" />{activeBranchName}</p> : null}
+        </div>
+        <Button variant="outline" className="min-h-10" aria-expanded={showSummary} onClick={() => setShowSummary(!showSummary)}>
+          <ClipboardList className="mr-2 h-4 w-4" />
           Resumen
           <ChevronDown className={`ml-1 h-4 w-4 transition-transform ${showSummary ? 'rotate-180' : ''}`} />
         </Button>
       </div>
 
       {showSummary && (
-        <div className="flex flex-wrap gap-3">
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <ShoppingCart className="h-4 w-4 text-muted-foreground" />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3">
+            <span className="rounded-lg bg-blue-100 p-2 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"><ShoppingCart className="h-4 w-4" /></span>
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{purchaseMetrics.activeOrders}</span>
-              <span className="text-xs text-muted-foreground">Ordenes activas</span>
+              <span className="text-xs text-muted-foreground">Órdenes activas</span>
             </div>
           </div>
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <PackageCheck className="h-4 w-4 text-muted-foreground" />
+          <div className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3">
+            <span className="rounded-lg bg-amber-100 p-2 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"><PackageCheck className="h-4 w-4" /></span>
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{purchaseMetrics.scheduledReceipts}</span>
-              <span className="text-xs text-muted-foreground">Recepciones</span>
+              <span className="text-xs text-muted-foreground">Recepciones pendientes</span>
             </div>
           </div>
-          <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
-            <CreditCard className="h-4 w-4 text-muted-foreground" />
+          <div className="flex items-center gap-3 rounded-xl border bg-card px-4 py-3">
+            <span className="rounded-lg bg-emerald-100 p-2 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"><CreditCard className="h-4 w-4" /></span>
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{formatCurrency(purchaseMetrics.totalPaid)}</span>
-              <span className="text-xs text-muted-foreground">Pagado</span>
+              <span className="text-xs text-muted-foreground">Pagado a proveedores</span>
             </div>
           </div>
         </div>
       )}
 
       <Tabs defaultValue="ordenes">
-        <TabsList className="grid w-full grid-cols-4 lg:w-fit">
-          <TabsTrigger value="ordenes">Ordenes</TabsTrigger>
-          <TabsTrigger value="recepciones">Recepciones</TabsTrigger>
-          <TabsTrigger value="pagos">Pagos</TabsTrigger>
-          <TabsTrigger value="proveedores">Proveedores</TabsTrigger>
+        <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-xl border bg-muted/30 p-1 lg:w-fit">
+          <TabsTrigger value="ordenes" className="min-h-10 gap-2"><ShoppingCart className="h-4 w-4" />Órdenes</TabsTrigger>
+          <TabsTrigger value="recepciones" className="min-h-10 gap-2"><PackageCheck className="h-4 w-4" />Recepciones</TabsTrigger>
+          <TabsTrigger value="pagos" className="min-h-10 gap-2"><CreditCard className="h-4 w-4" />Pagos</TabsTrigger>
+          <TabsTrigger value="proveedores" className="min-h-10 gap-2"><Truck className="h-4 w-4" />Proveedores</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="ordenes" className="space-y-6">
+        <TabsContent value="ordenes" className="space-y-4">
           <Card>
-            <CardHeader className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <CardHeader className="flex flex-col gap-4 border-b bg-muted/10 p-4 md:flex-row md:items-center md:justify-between md:p-5">
               <div>
                 <CardTitle className="flex items-center gap-2">
                   <ShoppingCart className="h-5 w-5 text-primary" />
-                  Ordenes de compra
+                  Órdenes de compra
                 </CardTitle>
                 <CardDescription>
-                  Seguimiento del ciclo desde borrador hasta cierre o anulacion.
+                  Seguimiento desde el registro hasta la recepción y el pago.
                 </CardDescription>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button type="button" variant="outline" size="sm" disabled>
+                  <Button type="button" variant="outline" className="min-h-10" disabled>
                   <FileSpreadsheet className="h-4 w-4" />
                   Exportar
                 </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => setIsCreateDialogOpen(true)}
-                  disabled={!canCreateOrders}
-                >
-                  Nueva orden
-                </Button>
+                {canManagePurchases ? (
+                  <Button
+                    type="button"
+                    className="min-h-10"
+                    onClick={() => setIsCreateDialogOpen(true)}
+                    disabled={!canCreateOrders}
+                  >
+                    <Plus className="mr-2 h-4 w-4" /> Nueva orden
+                  </Button>
+                ) : null}
               </div>
             </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="grid gap-4 lg:grid-cols-[1.2fr_0.55fr_0.55fr]">
+            <CardContent className="space-y-4 p-4 md:p-5">
+              <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_240px]">
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     placeholder="Buscar por codigo, proveedor o comprador"
-                    className="pl-9"
+                    className="min-h-11 pl-9"
                   />
                 </div>
 
@@ -1636,7 +1609,7 @@ export function ComprasPage() {
                     setLogisticsStatusFilter(value as 'TODAS' | PurchaseLogisticsStatus)
                   }
                 >
-                  <SelectTrigger>
+                  <SelectTrigger className="min-h-11">
                     <SelectValue placeholder="Estado logístico" />
                   </SelectTrigger>
                   <SelectContent>
@@ -1669,7 +1642,7 @@ export function ComprasPage() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <Table>
+                  <Table className="min-w-[900px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Orden</TableHead>
@@ -1696,7 +1669,11 @@ export function ComprasPage() {
                             <div className="space-y-1">
                               <p className="font-medium text-foreground">{order.supplierName}</p>
                               <p className="text-small text-muted-foreground">
-                                RUC/DOC {order.supplierDocument}
+                                {order.supplierOrigin === 'OCASIONAL'
+                                  ? order.supplierDocument
+                                    ? `Proveedor ocasional · ${order.supplierDocument}`
+                                    : 'Proveedor ocasional'
+                                  : `RUC/DOC ${order.supplierDocument ?? '-'}`}
                               </p>
                             </div>
                           </TableCell>
@@ -1749,7 +1726,7 @@ export function ComprasPage() {
                             <div className="flex flex-col items-center justify-center gap-1.5 min-w-[120px]">
                               <Button
                                 type="button"
-                                size="sm"
+                                className="min-h-10"
                                 variant="outline"
                                 onClick={() => setSelectedViewOrderId(order.id)}
                               >
@@ -1758,9 +1735,9 @@ export function ComprasPage() {
                               <div className="flex items-center justify-center gap-2">
                                 <Button
                                   type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-8 w-8 p-0 text-slate-600 hover:text-slate-800 hover:bg-slate-100"
+                                  variant="outline"
+                                  className="h-10 w-10 p-0 text-slate-600 hover:text-slate-800"
+                                  aria-label="Imprimir orden"
                                   title="Imprimir orden"
                                   onClick={async () => {
                                     try {
@@ -1782,9 +1759,9 @@ export function ComprasPage() {
                                 </Button>
                                 <Button
                                   type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  className="h-8 w-8 p-0 text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                                  variant="outline"
+                                  className="h-10 w-10 p-0 border-rose-200 text-rose-700 hover:bg-rose-50"
+                                  aria-label="Descargar PDF de la orden"
                                   title="Descargar PDF"
                                   onClick={async () => {
                                     try {
@@ -1850,19 +1827,19 @@ export function ComprasPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="recepciones" className="space-y-6">
-          <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+        <TabsContent value="recepciones" className="space-y-4">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.65fr)]">
             <Card>
-              <CardHeader>
+              <CardHeader className="border-b bg-muted/10 p-4 md:p-5">
                 <CardTitle className="flex items-center gap-2">
                   <PackageCheck className="h-5 w-5 text-primary" />
-                  Recepcion por lote
+                  Recepción por lote
                 </CardTitle>
                 <CardDescription>
                   Ingreso con lote, vencimiento, sucursal y validacion sanitaria.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="overflow-x-auto p-4 md:p-5">
                 {isLoading ? (
                   <div className="flex min-h-56 items-center justify-center rounded-2xl border">
                     <Loader className="h-7 w-7" />
@@ -1877,7 +1854,7 @@ export function ComprasPage() {
                     </p>
                   </div>
                 ) : (
-                  <Table>
+                  <Table className="min-w-[850px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Compra</TableHead>
@@ -1957,20 +1934,21 @@ export function ComprasPage() {
                               <div className="flex justify-end gap-2">
                                 <Button
                                   type="button"
-                                  size="sm"
+                                  className="min-h-10"
                                   variant="outline"
                                   onClick={() => openOrderSummaryDialog(receipt.purchaseId)}
                                 >
                                   Ver orden
                                 </Button>
-                                <Button
+                                {canReceivePurchases ? <Button
                                   type="button"
-                                  size="sm"
-                                  variant="outline"
+                                  className="min-h-10"
+                                  variant="success"
                                   onClick={() => openReceiveDialog(receipt)}
                                 >
+                                  <PackageOpen className="mr-1.5 h-4 w-4" />
                                   Recepcionar
-                                </Button>
+                                </Button> : null}
                               </div>
                             ) : (
                               <div className="flex justify-end gap-2">
@@ -1980,17 +1958,18 @@ export function ComprasPage() {
                                   receipt.blockedUnits > 0) ? (
                                   <Button
                                     type="button"
-                                    size="sm"
                                     variant="outline"
+                                    className="min-h-10 border-amber-300 text-amber-800 hover:bg-amber-50"
                                     onClick={() => openReturnDialog(receipt)}
                                   >
+                                    <RotateCcw className="mr-1.5 h-4 w-4" />
                                     Devolver
                                   </Button>
                                 ) : null}
                                 <Button
                                   type="button"
-                                  size="sm"
                                   variant="outline"
+                                  className="min-h-10"
                                   onClick={() => openOrderSummaryDialog(receipt.purchaseId)}
                                 >
                                   Ver cierre
@@ -2010,7 +1989,7 @@ export function ComprasPage() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="border-b bg-muted/10 p-4 md:p-5">
                 <CardTitle className="flex items-center gap-2">
                   <ClipboardCheck className="h-5 w-5 text-primary" />
                   Checklist de recepcion
@@ -2019,20 +1998,20 @@ export function ComprasPage() {
                   Controles minimos antes de impactar stock disponible.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="rounded-2xl border p-4">
+              <CardContent className="space-y-3 p-4 md:p-5">
+                <div className="rounded-xl border bg-muted/20 p-4">
                   <p className="font-medium text-foreground">Validacion documental</p>
                   <p className="mt-1 text-small text-muted-foreground">
                     Guia, factura, lote, laboratorio y unidades recibidas deben coincidir.
                   </p>
                 </div>
-                <div className="rounded-2xl border p-4">
+                <div className="rounded-xl border bg-muted/20 p-4">
                   <p className="font-medium text-foreground">Revision sanitaria</p>
                   <p className="mt-1 text-small text-muted-foreground">
                     Confirmar integridad, temperatura y fecha de vencimiento antes de liberar.
                   </p>
                 </div>
-                <div className="rounded-2xl border p-4">
+                <div className="rounded-xl border bg-muted/20 p-4">
                   <p className="font-medium text-foreground">Alta en inventario</p>
                   <p className="mt-1 text-small text-muted-foreground">
                     Cada recepcion aceptada genera lote y prioridad FIFO para ventas futuras.
@@ -2043,10 +2022,10 @@ export function ComprasPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="pagos" className="space-y-6">
-          <div className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+        <TabsContent value="pagos" className="space-y-4">
+          <div className="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(300px,0.65fr)]">
             <Card>
-              <CardHeader>
+              <CardHeader className="border-b bg-muted/10 p-4 md:p-5">
                 <CardTitle className="flex items-center gap-2">
                   <CreditCard className="h-5 w-5 text-primary" />
                   Pagos a proveedor
@@ -2055,7 +2034,7 @@ export function ComprasPage() {
                   Historial de abonos y seguimiento del saldo vivo por orden de compra.
                 </CardDescription>
               </CardHeader>
-              <CardContent>
+              <CardContent className="overflow-x-auto p-4 md:p-5">
                 {isLoading ? (
                   <div className="flex min-h-56 items-center justify-center rounded-2xl border">
                     <Loader className="h-7 w-7" />
@@ -2070,12 +2049,13 @@ export function ComprasPage() {
                     </p>
                   </div>
                 ) : (
-                  <Table>
+                  <Table className="min-w-[850px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Compra</TableHead>
                         <TableHead>Proveedor</TableHead>
                         <TableHead>Forma</TableHead>
+                        <TableHead>Fondo</TableHead>
                         <TableHead>Fecha</TableHead>
                         <TableHead>Monto</TableHead>
                         <TableHead>Referencia</TableHead>
@@ -2106,6 +2086,9 @@ export function ComprasPage() {
                             </div>
                           </TableCell>
                           <TableCell className="text-muted-foreground">
+                            {payment.fundName ?? 'Caja de ventas (histórico)'}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">
                             {formatDateTime(payment.paidAt)}
                           </TableCell>
                           <TableCell className="font-medium text-foreground">
@@ -2123,14 +2106,14 @@ export function ComprasPage() {
             </Card>
 
             <Card>
-              <CardHeader>
+              <CardHeader className="border-b bg-muted/10 p-4 md:p-5">
                 <CardTitle>Lectura financiera</CardTitle>
                 <CardDescription>
                   Resumen rápido del estado de cuentas por pagar del abastecimiento.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="rounded-2xl border p-4">
+              <CardContent className="space-y-3 p-4 md:p-5">
+                <div className="rounded-xl border bg-muted/20 p-4">
                   <p className="font-medium text-foreground">Saldo pendiente real</p>
                   <p className="mt-1 text-small text-muted-foreground">
                     Considera devoluciones y abonos registrados a proveedores.
@@ -2139,7 +2122,7 @@ export function ComprasPage() {
                     {formatCurrency(purchaseMetrics.pendingPayables)}
                   </p>
                 </div>
-                <div className="rounded-2xl border p-4">
+                <div className="rounded-xl border bg-muted/20 p-4">
                   <p className="font-medium text-foreground">Abonos registrados</p>
                   <p className="mt-1 text-small text-muted-foreground">
                     Pagos confirmados sobre órdenes activas y recibidas.
@@ -2148,7 +2131,7 @@ export function ComprasPage() {
                     {formatCurrency(purchaseMetrics.totalPaid)}
                   </p>
                 </div>
-                <div className="rounded-2xl border p-4">
+                <div className="rounded-xl border bg-muted/20 p-4">
                   <p className="font-medium text-foreground">Compra neta</p>
                   <p className="mt-1 text-small text-muted-foreground">
                     Total comprometido después de devoluciones operativas.
@@ -2162,9 +2145,9 @@ export function ComprasPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="proveedores" className="space-y-6">
+        <TabsContent value="proveedores" className="space-y-4">
           <Card>
-            <CardHeader>
+            <CardHeader className="border-b bg-muted/10 p-4 md:p-5">
               <CardTitle className="flex items-center gap-2">
                 <Truck className="h-5 w-5 text-primary" />
                 Desempeno de proveedores
@@ -2173,7 +2156,7 @@ export function ComprasPage() {
                 Lectura rapida para reabastecimiento, cumplimiento y productos criticos.
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="overflow-x-auto p-4 md:p-5">
                 {isLoading ? (
                   <div className="flex min-h-56 items-center justify-center rounded-2xl border">
                     <Loader className="h-7 w-7" />
@@ -2188,7 +2171,7 @@ export function ComprasPage() {
                     </p>
                   </div>
                 ) : (
-                  <Table>
+                  <Table className="min-w-[760px]">
                     <TableHeader>
                       <TableRow>
                         <TableHead>Proveedor</TableHead>
@@ -2292,27 +2275,178 @@ export function ComprasPage() {
             <div className="flex-1 overflow-y-auto px-6 py-4">
               <div className="grid gap-6">
                 <div className="grid gap-4 md:grid-cols-2">
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium">Proveedor</label>
-                    <Controller
-                      control={form.control}
-                      name="proveedorId"
-                      render={({ field }) => (
-                        <Select value={field.value || undefined} onValueChange={field.onChange}>
-                          <SelectTrigger>
-                            <SelectValue placeholder="Seleccionar" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {options.suppliers.map((supplier) => (
-                              <SelectItem key={supplier.id} value={supplier.id}>
-                                {supplier.name}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FieldError message={form.formState.errors.proveedorId?.message} />
+                  <div className="space-y-3 md:col-span-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="shrink-0 text-sm font-medium">Proveedor</span>
+                      <Controller
+                        control={form.control}
+                        name="modalidadProveedor"
+                        render={({ field }) => (
+                          <div className="inline-flex shrink-0 gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={field.value === 'REGISTRADO' ? 'primary' : 'outline'}
+                              aria-pressed={field.value === 'REGISTRADO'}
+                              onClick={() => field.onChange('REGISTRADO')}
+                              className="text-xs"
+                            >
+                              Proveedor registrado
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={field.value === 'OCASIONAL' ? 'success' : 'outline'}
+                              aria-pressed={field.value === 'OCASIONAL'}
+                              onClick={() => field.onChange('OCASIONAL')}
+                              className="text-xs"
+                            >
+                              Compra rápida
+                            </Button>
+                          </div>
+                        )}
+                      />
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {isOccasionalSupplier
+                        ? 'Ingresa los datos del proveedor para esta compra.'
+                        : 'Selecciona un proveedor registrado en el padrón.'}
+                    </p>
+
+                    <div>
+                      <div
+                        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none ${isOccasionalSupplier ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}
+                        inert={!isOccasionalSupplier}
+                        aria-hidden={!isOccasionalSupplier}
+                      >
+                        <div className="min-h-0 overflow-hidden">
+                      <div className="space-y-3 rounded-md border border-input bg-muted/20 px-4 py-3">
+                        <div className="grid gap-4 md:grid-cols-2">
+                          <div className="space-y-2">
+                            <label className="text-sm font-medium">
+                              Nombre o razón social{' '}
+                              <span className="font-normal text-muted-foreground">(opcional)</span>
+                            </label>
+                            <Input
+                              {...form.register('proveedorOcasionalNombre')}
+                              placeholder="Ej. Distribuidora San Martín"
+                              maxLength={200}
+                            />
+                            <FieldError
+                              message={form.formState.errors.proveedorOcasionalNombre?.message}
+                            />
+                          </div>
+
+                          <div className="space-y-2">
+                            <label className="text-sm font-medium">
+                              Tipo de documento{' '}
+                              <span className="font-normal text-muted-foreground">(opcional)</span>
+                            </label>
+                            <Controller
+                              control={form.control}
+                              name="proveedorOcasionalTipoDocumento"
+                              render={({ field }) => (
+                                <Select
+                                  value={field.value || undefined}
+                                  onValueChange={(value) =>
+                                    field.onChange(value as PurchaseDocumentType)
+                                  }
+                                >
+                                  <SelectTrigger>
+                                    <SelectValue placeholder="Seleccionar" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {PURCHASE_DOCUMENT_TYPE_OPTIONS.map((option) => (
+                                      <SelectItem key={option.value} value={option.value}>
+                                        {option.label}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            />
+                            <FieldError
+                              message={
+                                form.formState.errors.proveedorOcasionalTipoDocumento?.message
+                              }
+                            />
+                          </div>
+
+                          <div className="space-y-2 md:col-span-2">
+                            <label className="text-sm font-medium">
+                              Número de documento{' '}
+                              <span className="font-normal text-muted-foreground">(opcional)</span>
+                            </label>
+                            <Input
+                              {...form.register('proveedorOcasionalNumeroDocumento')}
+                              placeholder="Ej. 20512345678"
+                              maxLength={20}
+                            />
+                            <FieldError
+                              message={
+                                form.formState.errors.proveedorOcasionalNumeroDocumento?.message
+                              }
+                            />
+                          </div>
+                        </div>
+
+                        <Controller
+                          control={form.control}
+                          name="guardarProveedor"
+                          render={({ field }) => (
+                            <label className="flex items-start gap-3 rounded-md border border-input bg-background px-3 py-2.5">
+                              <Checkbox
+                                checked={Boolean(field.value)}
+                                onCheckedChange={(checked) => field.onChange(checked === true)}
+                                disabled={!canManageSuppliers}
+                                className="mt-0.5"
+                              />
+                              <span className="space-y-0.5">
+                                <span className="block text-sm font-medium">
+                                  Guardar proveedor en el padrón
+                                </span>
+                                <span className="block text-xs text-muted-foreground">
+                                  {canManageSuppliers
+                                    ? 'Crea una ficha permanente reutilizable. Si el documento ya existe, se reutiliza la ficha registrada y no se duplica.'
+                                    : 'Necesitas el permiso de gestión de proveedores para guardarlo en el padrón.'}
+                                </span>
+                              </span>
+                            </label>
+                          )}
+                        />
+                      </div>
+                        </div>
+                      </div>
+                      <div
+                        className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none ${isOccasionalSupplier ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'}`}
+                        inert={isOccasionalSupplier}
+                        aria-hidden={isOccasionalSupplier}
+                      >
+                        <div className="min-h-0 overflow-hidden">
+                      <div className="space-y-2">
+                        <Controller
+                          control={form.control}
+                          name="proveedorId"
+                          render={({ field }) => (
+                            <Select value={field.value || undefined} onValueChange={field.onChange}>
+                              <SelectTrigger>
+                                <SelectValue placeholder="Seleccionar" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {options.suppliers.map((supplier) => (
+                                  <SelectItem key={supplier.id} value={supplier.id}>
+                                    {supplier.name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                        />
+                        <FieldError message={form.formState.errors.proveedorId?.message} />
+                      </div>
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   <div className="space-y-2">
@@ -2493,7 +2627,9 @@ export function ComprasPage() {
                                             Number.isFinite(product.lastPurchaseCost)
                                               ? product.lastPurchaseCost
                                               : 0,
-                                          porcentajeImpuesto: 0,
+                                          afectacionIgv: PURCHASE_LINE_DEFAULT_TAX.afectacionIgv,
+                                          porcentajeImpuesto:
+                                            PURCHASE_LINE_DEFAULT_TAX.porcentajeImpuesto,
                                         })
                                         const autoPres =
                                           product.packaging?.purchasePresentationId ??
@@ -2719,36 +2855,56 @@ export function ComprasPage() {
                               <label className="text-sm font-medium">Afectación IGV</label>
                               <Controller
                                 control={form.control}
-                                name={`items.${index}.porcentajeImpuesto`}
+                                name={`items.${index}.afectacionIgv`}
                                 render={({ field }) => (
                                   <Select
-                                    value={
-                                      field.value === 18
-                                        ? 'GRAVADO_18'
-                                        : field.value === 0
-                                          ? 'EXONERADO'
-                                          : String(field.value)
-                                    }
+                                    value={field.value}
                                     onValueChange={(value) => {
-                                      if (value === 'GRAVADO_18') field.onChange(18)
-                                      else if (value === 'EXONERADO') field.onChange(0)
-                                      else {
-                                        const n = Number(value)
-                                        field.onChange(
-                                          Number.isFinite(n) && n >= 0 ? n : 0,
-                                        )
-                                      }
+                                      // La afectación y la tasa se resuelven juntas: al exonerar
+                                      // se restablece la tasa a 0 y al gravar se propone la tasa
+                                      // general cuando no hay una tasa gravada que conservar.
+                                      const next = applyPurchaseIgvAffectation(
+                                        value === 'GRAVADO' ? 'GRAVADO' : 'EXONERADO',
+                                        form.getValues(`items.${index}.porcentajeImpuesto`),
+                                      )
+                                      field.onChange(next.afectacionIgv)
+                                      form.setValue(
+                                        `items.${index}.porcentajeImpuesto`,
+                                        next.porcentajeImpuesto,
+                                        { shouldDirty: true, shouldValidate: true },
+                                      )
                                     }}
                                   >
                                     <SelectTrigger>
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
-                                      <SelectItem value="GRAVADO_18">Gravado 18%</SelectItem>
                                       <SelectItem value="EXONERADO">Exonerado / 0%</SelectItem>
+                                      <SelectItem value="GRAVADO">Gravado</SelectItem>
                                     </SelectContent>
                                   </Select>
                                 )}
+                              />
+                              <FieldError
+                                message={
+                                  form.formState.errors.items?.[index]?.afectacionIgv?.message
+                                }
+                              />
+                            </div>
+
+                            <div className="space-y-2">
+                              <label className="text-sm font-medium">Tasa IGV (%)</label>
+                              <Input
+                                type="number"
+                                min="0"
+                                max={PURCHASE_IGV_MAX_RATE}
+                                step="0.0001"
+                                disabled={
+                                  !isPurchaseIgvRateEditable(watchedItems[index]?.afectacionIgv)
+                                }
+                                {...form.register(`items.${index}.porcentajeImpuesto`, {
+                                  valueAsNumber: true,
+                                })}
                               />
                               <FieldError
                                 message={
@@ -2819,8 +2975,8 @@ export function ComprasPage() {
                                 {formatCurrency(draftLineTotals[index]?.total ?? 0)}
                               </p>
                               <p className="mt-1 text-[11px] text-muted-foreground">
-                                {(watchedItems[index]?.porcentajeImpuesto ?? 0) > 0
-                                  ? `S/. ${(watchedItems[index]?.costoUnitario ?? 0).toFixed(2)} × ${lineQuantity || 0}`
+                                {(watchedItems[index]?.afectacionIgv ?? 'EXONERADO') === 'GRAVADO'
+                                  ? `S/. ${(watchedItems[index]?.costoUnitario ?? 0).toFixed(2)} × ${lineQuantity || 0} · IGV ${Number(watchedItems[index]?.porcentajeImpuesto ?? 0)}%`
                                   : 'Operación exonerada'}
                               </p>
                             </div>
@@ -3338,7 +3494,7 @@ export function ComprasPage() {
                               return (
                                 <div
                                   key={lote.id}
-                                  className="rounded-xl border p-3 space-y-3 bg-white"
+                                  className="rounded-xl border p-3 space-y-3 bg-card text-card-foreground"
                                 >
                                   <div className="flex items-center justify-between">
                                     <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -3748,6 +3904,7 @@ export function ComprasPage() {
       <SidePanel
         open={isPaymentDialogOpen}
         onOpenChange={(open) => {
+          if (isPaying) return
           setIsPaymentDialogOpen(open)
 
           if (!open) {
@@ -3778,16 +3935,59 @@ export function ComprasPage() {
             <div className="flex-1 overflow-y-auto px-6 py-4">
               <div className="grid gap-6">
                 <div className="grid gap-4 md:grid-cols-2">
-                  <FormPaymentMethodTwoLevelSelect
-                    control={paymentForm.control}
-                    name="formaPagoId"
-                    methods={options.paymentMethods}
-                    label="Forma de pago"
-                    placeholderCategory="Selecciona una categoría"
-                    placeholderSubmethod="Selecciona el tipo digital"
-                    id="purchases-payment-method"
-                    required
-                  />
+                  <div className="space-y-2 md:col-span-2">
+                    <label htmlFor="purchase-payment-fund" className="text-sm font-medium">
+                      Pagar desde
+                    </label>
+                    <Controller control={paymentForm.control} name="fondoId" render={({ field }) => (
+                      <Select value={field.value} onValueChange={field.onChange} disabled={!paymentFunds || isPaying}>
+                        <SelectTrigger id="purchase-payment-fund"><SelectValue placeholder={paymentFunds ? 'Seleccionar fondo' : 'Consultando fondos…'} /></SelectTrigger>
+                        <SelectContent>{eligiblePaymentFunds.map((fund) => (
+                          <SelectItem key={fund.id} value={fund.id}>{fund.name}</SelectItem>
+                        ))}</SelectContent>
+                      </Select>
+                    )} />
+                    <FieldError message={paymentForm.formState.errors.fondoId?.message} />
+                    {paymentFundsError ? <p role="alert" className="text-sm text-destructive">{paymentFundsError}</p> : null}
+                    <p className="text-xs text-muted-foreground">Compra de {selectedPaymentOrder?.branchName}</p>
+                    {chosenPaymentFund ? (
+                      <div className="grid gap-2 rounded-lg border bg-muted/20 p-3 sm:grid-cols-2">
+                        <div className="rounded-md border bg-background p-2.5">
+                          <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Banknote className="h-3.5 w-3.5 text-emerald-700" />Efectivo</p>
+                          <p className="mt-1 font-semibold">{formatCurrency(fundCashBalance)}</p>
+                        </div>
+                        <div className="rounded-md border bg-background p-2.5">
+                          <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Smartphone className="h-3.5 w-3.5 text-teal-700" />Digital · {formatCurrency(fundDigitalTotal)}</p>
+                          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                            {fundDigitalMethodBalances.map((method) => <span key={method.id} className="text-xs">{method.name}: {formatCurrency(method.amount)}</span>)}
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+                    {chosenPaymentFund && watchedPaymentMethodId ? (
+                      <p className="text-sm">
+                        Disponible en este medio {formatCurrency(availablePaymentBalance)}
+                      </p>
+                    ) : null}
+                    {chosenPaymentFund && watchedPaymentMethodId && watchedPaymentAmount > availablePaymentBalance ? (
+                      <p role="alert" className="text-sm text-destructive">El monto supera el saldo disponible del fondo en este medio de pago.</p>
+                    ) : null}
+                  </div>
+                  <div className="space-y-2 md:col-span-2">
+                    <Controller
+                      control={paymentForm.control}
+                      name="formaPagoId"
+                      render={({ field, fieldState }) => (
+                        <PaymentMethodButtons
+                          methods={options.paymentMethods}
+                          value={field.value}
+                          onChange={field.onChange}
+                          disabled={isPaying}
+                          error={fieldState.error?.message}
+                        />
+                      )}
+                    />
+                  </div>
 
                   <div className="space-y-2">
                     <label className="text-sm font-medium">Fecha de pago</label>
@@ -3878,7 +4078,7 @@ export function ComprasPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={isPaying || !selectedPaymentOrder}>
+                <Button type="submit" variant="success" disabled={isPaying || !selectedPaymentOrder || !chosenPaymentFund || !watchedPaymentMethodId || watchedPaymentAmount > availablePaymentBalance || watchedPaymentAmount > (selectedPaymentOrder?.adjustedPendingAmount ?? 0)}>
                   {isPaying ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -3986,7 +4186,11 @@ export function ComprasPage() {
                     {selectedSummaryOrder.supplierName}
                   </p>
                   <p className="text-small text-muted-foreground">
-                    {selectedSummaryOrder.supplierDocument}
+                    {selectedSummaryOrder.supplierOrigin === 'OCASIONAL'
+                      ? selectedSummaryOrder.supplierDocument
+                        ? `Proveedor ocasional · ${selectedSummaryOrder.supplierDocument}`
+                        : 'Proveedor ocasional'
+                      : selectedSummaryOrder.supplierDocument || 'Sin documento'}
                   </p>
                 </div>
                 <div className="rounded-2xl border p-4">
@@ -4141,7 +4345,7 @@ export function ComprasPage() {
                 >
                   Cerrar
                 </Button>
-                {selectedSummaryOrder &&
+                {canReceivePurchases && selectedSummaryOrder &&
                 selectedSummaryReceiptGroup &&
                 selectedSummaryReceiptGroup.pendingLines > 0 &&
                 selectedSummaryOrder.status !== 'BORRADOR' &&
@@ -4164,7 +4368,7 @@ export function ComprasPage() {
                     Continuar cierre
                   </Button>
                 ) :
-                selectedSummaryOrder &&
+                canReceivePurchases && selectedSummaryOrder &&
                 Number(selectedSummaryOrder.adjustedPendingAmount ?? 0) > 0 &&
                 selectedSummaryReceiptGroup &&
                 selectedSummaryReceiptGroup.pendingLines > 0 ? (
@@ -4184,296 +4388,13 @@ export function ComprasPage() {
         </SidePanelContent>
       </SidePanel>
 
-      <Dialog
-        open={isCashShortageDialogOpen}
-        onOpenChange={(open) => {
-          setIsCashShortageDialogOpen(open)
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Saldo insuficiente en caja</DialogTitle>
-            <DialogDescription>
-              La caja activa no cuenta con saldo suficiente para registrar este pago.
-            </DialogDescription>
-          </DialogHeader>
-
-          {cashShortage ? (
-            <div className="space-y-2 rounded-lg border bg-muted/20 p-4">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm text-muted-foreground">Saldo disponible</p>
-                <p className="text-sm font-semibold text-foreground">
-                  {formatCurrency(cashShortage.available)}
-                </p>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm text-muted-foreground">Monto requerido</p>
-                <p className="text-sm font-semibold text-foreground">
-                  {formatCurrency(cashShortage.required)}
-                </p>
-              </div>
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-sm text-muted-foreground">Faltante</p>
-                <p className="text-sm font-semibold text-destructive">
-                  {formatCurrency(cashShortage.missing)}
-                </p>
-              </div>
-            </div>
-          ) : null}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              onClick={() => {
-                if (!cashShortage) return
-                setIsCashIncomeDialogOpen(true)
-                setIsCashShortageDialogOpen(false)
-              }}
-              disabled={!cashShortage}
-            >
-              Registrar ingreso de caja
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setIsCashShortageDialogOpen(false)
-                setCashShortage(null)
-              }}
-            >
-              Cancelar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <SidePanel
-        open={isCashIncomeDialogOpen}
-        onOpenChange={(open) => {
-          setIsCashIncomeDialogOpen(open)
-          if (!open) {
-            cashIncomeForm.reset(defaultCashIncomeFormValues)
-          }
-        }}
-      >
-        <SidePanelContent className="p-0">
-          <form
-            className="flex h-full flex-col"
-            onSubmit={cashIncomeForm.handleSubmit(handleRegisterCashIncome)}
-          >
-            <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
-              <div className="space-y-1">
-                <p className="text-base font-semibold text-foreground">Registrar ingreso de caja</p>
-                <p className="text-sm text-muted-foreground">
-                  Registra el ingreso y vuelve automáticamente al flujo de pago a proveedor.
-                </p>
-              </div>
-              <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
-                  <X className="h-4 w-4" />
-                  <span className="sr-only">Cerrar</span>
-                </Button>
-              </SidePanelClose>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-6 py-4">
-              {cashShortage ? (
-                <div className="mb-6 grid gap-3 rounded-2xl border bg-muted/20 p-4 sm:grid-cols-3">
-                  <div>
-                    <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                      Saldo disponible
-                    </p>
-                    <p className="mt-2 text-base font-semibold text-foreground">
-                      {watchedIncomePaymentMethodId && incomeMethodBalance
-                        ? incomeMethodBalance.loading
-                          ? 'Calculando…'
-                          : formatCurrency(incomeMethodBalance.available)
-                        : formatCurrency(cashShortage.available)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                      Requerido
-                    </p>
-                    <p className="mt-2 text-base font-semibold text-foreground">
-                      {formatCurrency(cashShortage.required)}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-caption uppercase tracking-[0.14em] text-muted-foreground">
-                      Faltante
-                    </p>
-                    <p className="mt-2 text-base font-semibold text-destructive">
-                      {formatCurrency(cashShortage.missing)}
-                    </p>
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="space-y-4">
-                <FormPaymentMethodTwoLevelSelect
-                  label="Medio de dinero"
-                  name="paymentMethodId"
-                  control={cashIncomeForm.control}
-                  methods={options.paymentMethods}
-                  required
-                  placeholderCategory="Selecciona una categoría"
-                  placeholderSubmethod="Selecciona un submedio"
-                />
-
-                <div className="space-y-1">
-                  <label htmlFor="cash-income-amount" className="text-xs font-medium text-foreground">
-                    Monto
-                  </label>
-                  <Input
-                    id="cash-income-amount"
-                    type="number"
-                    step="0.01"
-                    {...cashIncomeForm.register('amount', {
-                      valueAsNumber: true,
-                    })}
-                  />
-                  <FieldError message={cashIncomeForm.formState.errors.amount?.message} />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-xs font-medium text-foreground">Motivo</label>
-                  <Controller
-                    control={cashIncomeForm.control}
-                    name="concept"
-                    render={({ field }) => (
-                      <Select value={field.value} onValueChange={field.onChange}>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Seleccionar" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Fondo adicional">Fondo adicional</SelectItem>
-                          <SelectItem value="Transferencia de fondos">
-                            Transferencia de fondos
-                          </SelectItem>
-                          <SelectItem value="Otro ingreso">Otro ingreso</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    )}
-                  />
-                  <FieldError message={cashIncomeForm.formState.errors.concept?.message} />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="cash-income-reference" className="text-xs font-medium text-foreground">
-                    Referencia
-                  </label>
-                  <Input id="cash-income-reference" {...cashIncomeForm.register('reference')} />
-                  <FieldError message={cashIncomeForm.formState.errors.reference?.message} />
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="cash-income-observations" className="text-xs font-medium text-foreground">
-                    Observaciones
-                  </label>
-                  <Textarea
-                    id="cash-income-observations"
-                    rows={3}
-                    {...cashIncomeForm.register('observations')}
-                  />
-                  <FieldError message={cashIncomeForm.formState.errors.observations?.message} />
-                </div>
-              </div>
-            </div>
-
-            <div className="border-t bg-popover px-6 py-4">
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setIsCashIncomeDialogOpen(false)}
-                  disabled={isRegisteringCashIncome}
-                >
-                  Cancelar
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={isRegisteringCashIncome || !watchedIncomePaymentMethodId}
-                >
-                  {isRegisteringCashIncome ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Guardando ingreso
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-4 w-4" />
-                      Registrar ingreso
-                    </>
-                  )}
-                </Button>
-              </div>
-            </div>
-          </form>
-        </SidePanelContent>
-      </SidePanel>
-
-      <Dialog
-        open={isMissingCashDrawerDialogOpen}
-        onOpenChange={(open) => setIsMissingCashDrawerDialogOpen(open)}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>No hay caja activa</DialogTitle>
-            <DialogDescription>
-              Para registrar un pago a proveedor necesitas una caja abierta en la sesión.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-2 rounded-lg border bg-muted/20 p-4">
-            <p className="text-sm text-muted-foreground">
-              Abre la Caja y luego se retomará el flujo de pago sin que tengas que buscar nuevamente la orden.
-            </p>
-          </div>
-
-          <DialogFooter>
-            <Button
-              type="button"
-              onClick={() => {
-                if (!selectedPaymentOrder) {
-                  setIsMissingCashDrawerDialogOpen(false)
-                  return
-                }
-
-                window.sessionStorage.setItem(
-                  'pos_pending_purchase_payment',
-                  JSON.stringify({
-                    orderId: selectedPaymentOrder.id,
-                    values: paymentForm.getValues(),
-                  }),
-                )
-                setIsMissingCashDrawerDialogOpen(false)
-                setIsPaymentDialogOpen(false)
-                navigate(paths.caja)
-              }}
-            >
-              Abrir Caja
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsMissingCashDrawerDialogOpen(false)}
-            >
-              Cancelar
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
       <SidePanel
         open={Boolean(selectedViewOrderId)}
         onOpenChange={(open) => {
           const anyChildOpen =
             isOrderReceiveDialogOpen ||
             isPaymentDialogOpen ||
-            isOrderSummaryDialogOpen ||
-            isCashShortageDialogOpen ||
-            isMissingCashDrawerDialogOpen
+            isOrderSummaryDialogOpen
           if (!open && anyChildOpen) return
           if (!open) {
             setSelectedViewOrderId(null)
@@ -4589,6 +4510,10 @@ export function ComprasPage() {
               {selectedOrderDetail?.supplier?.razonSocial ? (
                 <p className="text-sm text-muted-foreground">
                   Proveedor · <span className="text-foreground font-medium">{selectedOrderDetail.supplier.razonSocial}</span>
+                  {selectedOrderDetail.supplierOrigin === 'OCASIONAL' ? ' (ocasional)' : null}
+                  {selectedOrderDetail.supplier.numeroDocumento ? (
+                    <> · Doc. <span className="text-foreground font-medium">{selectedOrderDetail.supplier.numeroDocumento}</span></>
+                  ) : null}
                   {selectedOrderDetail.buyer?.fullName ? (
                     <> · Responsable · <span className="text-foreground font-medium">{selectedOrderDetail.buyer.fullName}</span></>
                   ) : null}
@@ -4604,7 +4529,7 @@ export function ComprasPage() {
           >
             <div className="flex flex-wrap items-center gap-2">
               {(() => {
-                if (!selectedOrderDetail) return null
+                if (!selectedOrderDetail || !canManagePurchases) return null
                 const hasAnyReception = selectedOrderDetail.items.some(
                   (item) => Number(item.receivedBaseUnits) > 0,
                 )
@@ -4734,12 +4659,13 @@ export function ComprasPage() {
               </Button>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              <Button
+              {canReceivePurchases ? <Button
                 type="button"
                 size="sm"
                 variant="primary"
                 disabled={
                   !selectedOrderDetail ||
+                  Number(selectedOrderDetail.order.adjustedPendingAmount ?? 0) > 0 ||
                   selectedOrderDetail.order.logisticsStatus === 'RECEPCION_COMPLETA' ||
                   !selectedOrderDetail.items.some(
                     (item) => item.baseQuantity - item.receivedBaseUnits > 0,
@@ -4761,15 +4687,17 @@ export function ComprasPage() {
                   openOrderReceiveDialog(selectedOrderDetail.order.id)
                 }}
                 title={
-                  selectedOrderDetail?.order.logisticsStatus === 'RECEPCION_COMPLETA'
+                  Number(selectedOrderDetail?.order.adjustedPendingAmount ?? 0) > 0
+                    ? 'Completa el pago de la orden para habilitar la recepción.'
+                    : selectedOrderDetail?.order.logisticsStatus === 'RECEPCION_COMPLETA'
                     ? 'La orden ya está completamente recibida.'
                     : 'Registrar cantidades, lotes y vencimientos recibidos del proveedor.'
                 }
               >
                 <PackageOpen className="h-4 w-4 mr-1" />
                 Registrar recepción
-              </Button>
-              <Button
+              </Button> : null}
+              {canManagePurchases ? <Button
                 type="button"
                 size="sm"
                 variant="primary"
@@ -4788,7 +4716,7 @@ export function ComprasPage() {
               >
                 <Wallet className="h-4 w-4 mr-1" />
                 Registrar pago
-              </Button>
+              </Button> : null}
             </div>
           </div>
 

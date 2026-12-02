@@ -1,22 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '../lib/prisma.js'
 import { requirePermission } from '../lib/auth.js'
-
-type EnvironmentMode = 'development' | 'production' | 'staging' | 'unknown'
-
-const ENV_MODE_NORMALIZED: Record<string, EnvironmentMode> = {
-  development: 'development',
-  dev: 'development',
-  production: 'production',
-  prod: 'production',
-  staging: 'staging',
-}
-
-function normalizeMode(input?: string | null): EnvironmentMode {
-  if (!input) return 'unknown'
-  const key = input.trim().toLowerCase()
-  return ENV_MODE_NORMALIZED[key] ?? 'unknown'
-}
+import { resolveRuntimeEnvironmentMode, type RuntimeEnvironmentMode } from '../lib/runtimeEnvironment.js'
 
 function resolveBranch(): string | null {
   const explicit = String(process.env.RAYEGO_BRANCH ?? '').trim()
@@ -44,27 +29,14 @@ async function isDatabaseConnected(): Promise<boolean> {
 }
 
 type EnvironmentResponse = {
-  environment: EnvironmentMode
+  environment: RuntimeEnvironmentMode
   api: string
   database: string
   branch: string | null
   databaseConnected: boolean
 }
 
-function resolveMode(): EnvironmentMode {
-  const explicit = process.env.RAYEGO_ENV_MODE || process.env.APP_ENV || process.env.NODE_ENV
-  if (explicit) {
-    const n = normalizeMode(explicit)
-    if (n !== 'unknown') return n
-  }
-  const railwayEnv = String(process.env.RAILWAY_ENVIRONMENT_NAME ?? '').trim().toLowerCase()
-  if (railwayEnv === 'production' || railwayEnv === 'prod') return 'production'
-  if (railwayEnv === 'development' || railwayEnv === 'develop' || railwayEnv === 'dev') return 'development'
-  if (railwayEnv === 'staging') return 'staging'
-  return normalizeMode(explicit)
-}
-
-function resolveApiName(envMode: EnvironmentMode): string {
+function resolveApiName(envMode: RuntimeEnvironmentMode): string {
   const explicitRayego = String(process.env.RAYEGO_API_NAME ?? '').trim()
   if (explicitRayego) return explicitRayego
   const railwayService = String(process.env.RAILWAY_SERVICE_NAME ?? '').trim()
@@ -72,7 +44,7 @@ function resolveApiName(envMode: EnvironmentMode): string {
   return envMode === 'production' ? 'Api-prod' : envMode === 'development' ? 'Api-dev' : 'Rayego POS API'
 }
 
-function resolveDatabaseName(envMode: EnvironmentMode): string {
+function resolveDatabaseName(envMode: RuntimeEnvironmentMode): string {
   const explicitRayego = String(process.env.RAYEGO_DB_NAME ?? '').trim()
   if (explicitRayego) return explicitRayego
   const railwayEnv = String(process.env.RAILWAY_ENVIRONMENT_NAME ?? '').trim().toLowerCase()
@@ -82,10 +54,20 @@ function resolveDatabaseName(envMode: EnvironmentMode): string {
 }
 
 export async function systemRoutes(app: FastifyInstance) {
-  app.get('/environment', async (request): Promise<EnvironmentResponse> => {
+  app.get('/environment-mode', async (request) => {
     await requirePermission(request, 'configuracion.read')
+    return { environment: resolveRuntimeEnvironmentMode() }
+  })
 
-    const envMode = resolveMode()
+  app.get('/environment', async (request): Promise<EnvironmentResponse> => {
+    const auth = await requirePermission(request, 'configuracion.read')
+    if (!auth.isPlatformAdmin) {
+      const error = new Error('Solo Admin POS puede consultar el entorno de plataforma.') as Error & { statusCode: number }
+      error.statusCode = 403
+      throw error
+    }
+
+    const envMode = resolveRuntimeEnvironmentMode()
     const apiName = resolveApiName(envMode)
     const dbName = resolveDatabaseName(envMode)
     const branch = resolveBranch()

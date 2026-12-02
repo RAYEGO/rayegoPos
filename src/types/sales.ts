@@ -61,11 +61,21 @@ export type SalesDashboardResponse = {
     cashierName: string
     branchId: string
     branchName: string
+    // Atribución directa de la venta al turno/apertura en que se emitió.
+    // `null` en ventas históricas sin vínculo (previas a la migración).
+    turnoCajaId: string | null
+    aperturaCajaId: string | null
     createdAt: string | null
     totalAmount: number
     outstandingAmount: number
     paymentMethods: PaymentMethodCode[]
     itemCount: number
+    creditNotes: string[]
+    exchangeCount: number
+    pendingReturnCount: number
+    approvedReturnCount: number
+    pendingRefundCount: number
+    completedExchangeCount: number
     status: SaleStatus
   }>
   dispensations: Array<{
@@ -82,6 +92,14 @@ export type SalesDashboardResponse = {
     status: 'VALIDADA'
   }>
   options: {
+    salesTax: {
+      afectacionPorDefecto: 'GRAVADO' | 'EXONERADO' | 'INAFECTO'
+      porcentajePorDefecto: number
+    }
+    billingSetup: {
+      ready: boolean
+      missingFields: string[]
+    }
     branches: Array<{
       id: string
       name: string
@@ -101,6 +119,7 @@ export type SalesDashboardResponse = {
     customers: Array<{
       id: string
       name: string
+      tipoDocumento: string | null
       documentNumber: string | null
       permitirCredito: boolean
       limiteCredito: number
@@ -124,6 +143,8 @@ export type CreateSaleProductoRegistradoItem = {
   cantidad: number
   presentacionId: string
   descuentoTotal?: number
+  afectacionIgv?: 'GRAVADO' | 'EXONERADO' | 'INAFECTO'
+  porcentajeImpuesto?: number
 }
 
 export type CreateSaleVentaRapidaItem = {
@@ -133,15 +154,30 @@ export type CreateSaleVentaRapidaItem = {
   precioUnitario: number
   cantidad: number
   descuentoTotal?: number
+  afectacionIgv?: 'GRAVADO' | 'EXONERADO' | 'INAFECTO'
+  porcentajeImpuesto?: number
 }
 
 export type CreateSaleItem = CreateSaleProductoRegistradoItem | CreateSaleVentaRapidaItem
 
+/** Datos fiscales temporales de una consulta DNI/RUC; no crean un cliente en el padrón. */
+export type SaleCustomerSnapshot = {
+  tipoDocumento: 'DNI' | 'RUC'
+  numeroDocumento: string
+  nombre: string
+  direccion?: string | null
+}
+
 export type CreateSalePayload = {
   sucursalId?: string
   clienteId?: string
+  clienteSnapshot?: SaleCustomerSnapshot
   tipoComprobante?: 'TICKET' | 'BOLETA' | 'FACTURA'
   observaciones?: string
+  // Etapa 4: clave de idempotencia por intento de emisión (UUID generado en el
+  // cliente). Se reutiliza en cada reintento del mismo intento y se descarta al
+  // confirmar la venta o iniciar una nueva.
+  idempotencyKey: string
   items: CreateSaleItem[]
   payments: Array<{
     formaPagoId: string
@@ -155,6 +191,31 @@ export type SaleReceiptResponse = {
   document: {
     tipoComprobante: 'TICKET' | 'BOLETA' | 'FACTURA'
     correlativo: string
+    electronicStatus?: string | null
+    electronicExternalId?: string | null
+    electronicEnvironment?: string | null
+    electronicFilename?: string | null
+    electronicHash?: string | null
+    electronicMessage?: string | null
+    electronicIssuedAt?: string | null
+    creditNotes: Array<{
+      id: string
+      correlativo: string
+      codigoMotivo: string
+      descripcionMotivo: string
+      estado: string
+      externalId: string | null
+      environment: string | null
+      filename: string | null
+      mensaje: string | null
+      issuedAt: string | null
+      operationalReturn: {
+        id: string
+        codigo: string
+        estado: string
+        refundAmount: number
+      } | null
+    }>
   }
   issuedAt: string | null
   company: {
@@ -173,7 +234,7 @@ export type SaleReceiptResponse = {
     telefono: string | null
   }
   customer: {
-    id: string
+    id: string | null
     nombre: string
     tipoDocumento: string | null
     numeroDocumento: string | null

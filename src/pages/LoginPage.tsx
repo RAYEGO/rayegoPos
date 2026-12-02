@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+﻿import { useCallback, useEffect, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -11,10 +11,10 @@ import {
   EyeOff,
   LockKeyhole,
   Mail,
+  MessageCircle,
   MapPin,
   ShieldAlert,
   Store,
-  Zap,
 } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -28,7 +28,6 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { AppLogo } from '@/components/brand/AppLogo'
 import { useAuth } from '@/hooks/useAuth'
 import {
   loginSchema,
@@ -36,6 +35,7 @@ import {
 } from '@/modules/auth/schemas'
 import { paths } from '@/routes/paths'
 import { BranchSelectionRequiredError, authService } from '@/services/authService'
+import { apiRequest } from '@/services/apiClient'
 import type { AuthBranch } from '@/types/auth'
 
 type RedirectState = {
@@ -55,8 +55,22 @@ export function LoginPage() {
   const [isSelectingBranch, setIsSelectingBranch] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const [supportWhatsApp, setSupportWhatsApp] = useState('')
   const demoCredentials = authService.getDemoCredentials()
   const demoAccounts = authService.getDemoAccounts()
+
+  useEffect(() => {
+    let active = true
+    void apiRequest<{ whatsapp: string }>('/api/auth/support-contact', {
+      skipAuth: true,
+      skipRefresh: true,
+    }).then((contact) => {
+      if (active) setSupportWhatsApp(contact.whatsapp.replace(/\D/g, ''))
+    }).catch(() => {
+      if (active) setSupportWhatsApp('')
+    })
+    return () => { active = false }
+  }, [])
 
   const redirectTo =
     (location.state as RedirectState | null)?.from?.pathname ?? paths.dashboard
@@ -91,7 +105,7 @@ export function LoginPage() {
         const message =
           error instanceof Error
             ? error.message
-            : 'No se pudo iniciar sesión. Revisa tus credenciales.'
+            : 'No se pudo iniciar sesi\u00f3n. Revisa tus credenciales.'
         setFormError(message)
         toast.error(message)
       } finally {
@@ -125,15 +139,14 @@ export function LoginPage() {
   if (isSelectingBranch && availableBranches.length > 0) {
     return (
       <div className="mx-auto flex w-full max-w-[560px] flex-col gap-2">
-        <div className="flex min-h-0 flex-col rounded-3xl border border-border/60 bg-white/95 p-4 shadow-2xl shadow-primary/10 backdrop-blur sm:p-5 lg:p-6 [@media(max-height:820px)]:p-4 [@media(max-height:600px)]:p-3 [@media(max-height:450px)]:p-2">
-          <div className="mb-4 flex flex-col items-center sm:mb-5 [@media(max-height:820px)]:mb-3 [@media(max-height:600px)]:mb-2 [@media(max-height:450px)]:mb-1.5">
-            <div id="branch-logo-wrap" className="flex h-[220px] w-[220px] shrink-0 flex-col items-center justify-center overflow-hidden sm:h-[230px] sm:w-[230px] lg:h-[240px] lg:w-[240px]">
-              <AppLogo variant="auth" />
-            </div>
+        <div className="flex min-h-0 flex-col rounded-3xl border border-border bg-card p-4 text-card-foreground shadow-xl shadow-primary/10 sm:p-5 lg:p-6 [@media(max-height:820px)]:p-4 [@media(max-height:600px)]:p-3 [@media(max-height:450px)]:p-2">
+          <div className="mb-5 flex items-center justify-center gap-2.5 sm:mb-6 [@media(max-height:820px)]:mb-4 [@media(max-height:600px)]:mb-3">
+            <img src="/rayego-isotipo.png" alt="" className="h-9 w-9 rounded-lg bg-white p-1" />
+            <span className="text-base font-semibold text-foreground">Rayego <span className="text-emerald-600 dark:text-emerald-400">POS</span></span>
           </div>
 
           <div className="space-y-1.5 text-center sm:space-y-2 [@media(max-height:600px)]:space-y-0.5 [@media(max-height:450px)]:space-y-0">
-            <h1 className="text-xl font-extrabold tracking-tight text-foreground sm:text-2xl lg:text-3xl [@media(max-height:600px)]:text-lg [@media(max-height:450px)]:text-base">
+            <h1 className="text-xl font-extrabold tracking-tight text-foreground sm:text-2xl [@media(max-height:600px)]:text-lg [@media(max-height:450px)]:text-base">
               Selecciona tu sucursal
             </h1>
             <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm [@media(max-height:600px)]:text-[11px] [@media(max-height:500px)]:hidden">
@@ -149,7 +162,7 @@ export function LoginPage() {
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => void handleBranchSelect(branch.id)}
-                className="group flex w-full items-center gap-3 rounded-2xl border border-border bg-background/60 p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-primary/5 hover:shadow-md disabled:opacity-60 disabled:hover:translate-y-0 disabled:hover:shadow-none sm:p-4 [@media(max-height:780px)]:p-3 [@media(max-height:600px)]:p-2 [@media(max-height:450px)]:p-1.5"
+                className="group flex w-full items-center gap-3 rounded-2xl border border-border bg-background p-3.5 text-left transition-all hover:-translate-y-0.5 hover:border-primary/40 hover:bg-primary/5 hover:shadow-md disabled:cursor-wait disabled:opacity-80 disabled:hover:translate-y-0 disabled:hover:shadow-none dark:bg-slate-800/70 dark:hover:bg-slate-800 sm:p-4 [@media(max-height:780px)]:p-3 [@media(max-height:600px)]:p-2 [@media(max-height:450px)]:p-1.5"
               >
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary transition-colors group-hover:bg-primary/15 sm:h-11 sm:w-11 [@media(max-height:600px)]:h-8 [@media(max-height:600px)]:w-8 [@media(max-height:450px)]:h-7 [@media(max-height:450px)]:w-7">
                   <Store className="h-5 w-5 sm:h-6 sm:w-6 [@media(max-height:600px)]:h-4 [@media(max-height:600px)]:w-4" />
@@ -185,20 +198,17 @@ export function LoginPage() {
               className="w-full gap-2 [@media(max-height:600px)]:h-9 [@media(max-height:600px)]:text-xs [@media(max-height:450px)]:h-8"
             >
               <ArrowLeft className="h-4 w-4 [@media(max-height:600px)]:h-3.5 [@media(max-height:600px)]:w-3.5" />
-              Volver a iniciar sesión
+              Volver a iniciar sesi&oacute;n
             </Button>
             {isSubmitting ? (
               <div className="flex items-center justify-center gap-2 rounded-xl bg-primary/10 px-4 py-2.5 text-xs text-primary sm:text-sm [@media(max-height:600px)]:py-1.5 [@media(max-height:600px)]:text-[11px]">
                 <Loader className="h-4 w-4 [@media(max-height:600px)]:h-3 [@media(max-height:600px)]:w-3" />
-                Iniciando sesión en la sucursal seleccionada...
+                {'Iniciando sesi\u00f3n en la sucursal seleccionada...'}
               </div>
             ) : null}
           </div>
         </div>
 
-        <p className="pt-1 text-center text-[11px] text-muted-foreground/80 sm:text-[12px] [@media(max-height:600px)]:pt-0.5 [@media(max-height:600px)]:text-[10px] [@media(max-height:500px)]:hidden">
-          Rayego POS © 2026. Todos los derechos reservados.
-        </p>
       </div>
     )
   }
@@ -434,27 +444,43 @@ export function LoginPage() {
           #login-version-badge { display: none !important; }
           #login-legal p:first-child { display: none !important; }
         }
+        #login-card { padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; backdrop-filter: none !important; }
+        #login-logo-wrap { width: 100% !important; height: 90px !important; align-items: flex-start !important; justify-content: flex-start !important; }
+        #login-logo-block { align-items: flex-start !important; margin-bottom: 1rem !important; }
+        #login-title { text-align: left !important; font-size: 2rem !important; }
+        #login-desc { text-align: left !important; font-size: 1rem !important; }
+        #login-form-block { margin-top: 1.25rem !important; }
+        #login-form-block > form { gap: 0.85rem !important; }
+        #login-card input[type="email"], #login-card input[type="password"], #login-card #email, #login-card #password { height: 48px !important; border-radius: 0.85rem; background: #f8fafc; font-size: 14px !important; }
+        #login-card button[type="submit"] { height: 50px !important; border-radius: 0.85rem; background: linear-gradient(105deg, #07334c 0%, #006f61 100%); box-shadow: 0 12px 24px -14px rgba(0, 80, 80, .65); font-size: 15px !important; }
+        #login-legal { text-align: left !important; margin-top: 1.25rem !important; }
+        @media (max-width: 640px) {
+          #login-logo-block { margin-bottom: 1.25rem !important; }
+          #login-title { font-size: 1.9rem !important; }
+          #login-form-block { margin-top: 1.5rem !important; }
+        }
+        .dark #login-card input[type="email"], .dark #login-card input[type="password"], .dark #login-card #email, .dark #login-card #password {
+          color: #f8fafc !important;
+          border-color: #334155;
+          background: #1e293b !important;
+        }
+        .dark #login-card input::placeholder { color: #94a3b8; }
+        .dark #login-card button[type="submit"] { color: #fff; }
+        .dark #login-card a { color: #6ee7b7; }
       `}</style>
       <TooltipProvider delayDuration={100}>
-        <div className="mx-auto flex w-full max-w-[520px] flex-col gap-2 [@media(max-height:500px)]:gap-1 [@media(max-height:380px)]:gap-0.5">
-          <div id="login-card" className="flex min-h-0 flex-col rounded-3xl border border-border/60 bg-white/95 p-4 shadow-2xl shadow-primary/10 backdrop-blur sm:p-5 lg:p-6">
-            <div id="login-logo-block" className="mx-auto mb-4 flex flex-col items-center sm:mb-5">
-              <div id="login-logo-wrap" className="flex shrink-0 flex-col items-center justify-center overflow-hidden">
-                <AppLogo variant="auth" />
-              </div>
-              <div id="login-version-badge" className="flex items-center gap-2 rounded-full border border-secondary/20 bg-secondary/10 px-3 py-1 text-[11px] font-semibold tracking-wide text-secondary shadow-inner sm:text-[12px]">
-                <Zap className="h-3.5 w-3.5 fill-secondary/20" /> v1.0.0
-              </div>
+        <div className="mx-auto flex w-full max-w-[460px] flex-col gap-2">
+          <div id="login-card" className="flex min-h-0 flex-col">
+            <div className="mb-5 flex items-center gap-2 lg:hidden">
+              <img src="/rayego-isotipo.png" alt="" className="h-8 w-8 rounded-lg bg-white p-1" />
+              <span className="text-sm font-semibold text-foreground">Rayego <span className="text-emerald-600 dark:text-emerald-400">POS</span></span>
             </div>
 
-            <div className="space-y-1 text-center sm:space-y-1.5">
+            <div className="space-y-1 text-left sm:space-y-1.5">
               <h1 id="login-title" className="font-extrabold tracking-tight text-foreground">
                 Iniciar sesión
               </h1>
-              <p id="login-desc" className="leading-relaxed text-muted-foreground">
-                Accede al panel de Rayego POS con tu cuenta
-                <br className="hidden sm:block" /> de trabajo.
-              </p>
+              <p id="login-desc" className="leading-relaxed text-muted-foreground">Accede a tu espacio de trabajo.</p>
             </div>
 
             <div id="login-form-block" className="space-y-3.5 sm:space-y-4">
@@ -476,7 +502,7 @@ export function LoginPage() {
                         </p>
                         <p className="text-xs">Correo: {account.email}</p>
                         <p className="text-xs">
-                          Contraseña: {account.password}
+                      Contrase&ntilde;a
                         </p>
                       </div>
                     ))}
@@ -492,7 +518,7 @@ export function LoginPage() {
                   <ShieldAlert className="h-4 w-4 shrink-0 [@media(max-height:600px)]:h-3.5 [@media(max-height:600px)]:w-3.5 [@media(max-height:400px)]:h-3 [@media(max-height:400px)]:w-3" />
                   <div className="min-w-0 space-y-0.5">
                     <AlertTitle className="text-sm font-semibold [@media(max-height:600px)]:text-xs [@media(max-height:400px)]:text-[11px]">
-                      No se pudo iniciar sesión
+                      No se pudo iniciar sesi&oacute;n
                     </AlertTitle>
                     <AlertDescription className="text-[13px] leading-relaxed [@media(max-height:780px)]:text-[12px] [@media(max-height:600px)]:text-[11px] [@media(max-height:400px)]:text-[10px]">
                       {formError}
@@ -510,7 +536,7 @@ export function LoginPage() {
                     htmlFor="email"
                     className="text-[12px] font-semibold text-foreground sm:text-[13px] [@media(max-height:600px)]:text-[11px] [@media(max-height:400px)]:text-[10px]"
                   >
-                    Correo corporativo
+                    Correo electr&oacute;nico
                   </Label>
                   <div className="relative">
                     <Mail
@@ -539,13 +565,13 @@ export function LoginPage() {
                       htmlFor="password"
                       className="text-[12px] font-semibold text-foreground sm:text-[13px] [@media(max-height:600px)]:text-[11px] [@media(max-height:400px)]:text-[10px]"
                     >
-                      Contraseña
+                      Contrase&ntilde;a
                     </Label>
                     <Link
                       to={paths.forgotPassword}
                       className="text-[11px] font-semibold text-primary transition-colors hover:text-primary/80 hover:underline hover:underline-offset-2 sm:text-[12px] [@media(max-height:600px)]:text-[10px] [@media(max-height:500px)]:text-[9px] [@media(max-height:400px)]:text-[8px]"
                     >
-                      ¿Olvidaste tu contraseña?
+                      &iquest;Olvidaste tu contrase&ntilde;a?
                     </Link>
                   </div>
                   <div className="relative">
@@ -557,7 +583,7 @@ export function LoginPage() {
                       id="password"
                       type={showPassword ? 'text' : 'password'}
                       autoComplete="current-password"
-                      placeholder="••••••••••••"
+                      placeholder="Ingresa tu contrase&ntilde;a"
                       className="h-11 pl-10 pr-12 text-[13px] rounded-xl border-muted/80 bg-muted/20 transition-all focus-visible:ring-2 focus-visible:ring-primary/70 sm:h-12 sm:pl-11 sm:text-[14px] [@media(max-height:600px)]:h-10 [@media(max-height:600px)]:pl-9 [@media(max-height:450px)]:h-9 [@media(max-height:450px)]:text-[12px] [@media(max-height:400px)]:h-8 [@media(max-height:400px)]:pl-8 [@media(max-height:400px)]:text-[11px]"
                       {...form.register('password')}
                     />
@@ -567,15 +593,15 @@ export function LoginPage() {
                           type="button"
                           aria-label={
                             showPassword
-                              ? 'Ocultar contraseña'
-                              : 'Mostrar contraseña'
+                              ? 'Ocultar contrase\u00f1a'
+                              : 'Mostrar contrase\u00f1a'
                           }
                           aria-pressed={showPassword}
                           tabIndex={0}
                           onClick={() =>
                             setShowPassword((prev) => !prev)
                           }
-                          className="absolute right-2 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-all hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-1 sm:h-9 sm:w-9 [@media(max-height:600px)]:h-7 [@media(max-height:600px)]:w-7 [@media(max-height:450px)]:h-6 [@media(max-height:450px)]:w-6 [@media(max-height:400px)]:h-5 [@media(max-height:400px)]:w-5"
+                          className="absolute right-2 top-1/2 inline-flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg border border-input bg-background text-muted-foreground transition-all hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/70 focus-visible:ring-offset-1 sm:h-9 sm:w-9 [@media(max-height:600px)]:h-7 [@media(max-height:600px)]:w-7 [@media(max-height:450px)]:h-6 [@media(max-height:450px)]:w-6 [@media(max-height:400px)]:h-5 [@media(max-height:400px)]:w-5"
                         >
                           {showPassword ? (
                             <EyeOff
@@ -598,8 +624,8 @@ export function LoginPage() {
                       >
                         <p>
                           {showPassword
-                            ? 'Ocultar contraseña'
-                            : 'Mostrar contraseña'}
+                            ? 'Ocultar contrase\u00f1a'
+                            : 'Mostrar contrase\u00f1a'}
                         </p>
                       </TooltipContent>
                     </Tooltip>
@@ -630,7 +656,7 @@ export function LoginPage() {
                     htmlFor="remember"
                     className="cursor-pointer select-none text-[12px] leading-snug text-muted-foreground sm:text-[13px] [@media(max-height:600px)]:text-[11px] [@media(max-height:450px)]:text-[10px] [@media(max-height:400px)]:text-[9px]"
                   >
-                    Mantener sesión iniciada en este dispositivo
+                    Mantener sesi&oacute;n iniciada en este dispositivo
                   </Label>
                 </div>
 
@@ -659,15 +685,20 @@ export function LoginPage() {
                   )}
                 </Button>
               </form>
-            </div>
-
-            <div id="login-legal" className="mt-3 space-y-0.5 text-center [@media(max-height:780px)]:mt-2 [@media(max-height:720px)]:mt-1.5 [@media(max-height:650px)]:mt-0.5">
-              <p className="hidden text-[11px] text-muted-foreground/90 sm:block [@media(max-height:780px)]:hidden [@media(max-height:760px)]:block [@media(max-height:720px)]:text-[10.5px] [@media(max-height:700px)]:text-[10px] [@media(max-height:650px)]:hidden">
-                Sistema de gestión para boticas y farmacias
-              </p>
-              <p className="text-[11px] font-medium text-muted-foreground/90 sm:text-[12px] [@media(max-height:768px)]:text-[11px] [@media(max-height:700px)]:text-[10.5px] [@media(max-height:650px)]:text-[10px] [@media(max-height:500px)]:text-[9px] [@media(max-height:400px)]:hidden">
-                Rayego POS © 2026. Todos los derechos reservados.
-              </p>
+              {supportWhatsApp ? (
+                <div className="flex items-center justify-center gap-1.5 pt-1 text-xs text-muted-foreground [@media(max-height:600px)]:pt-0 [@media(max-height:400px)]:hidden">
+                  <span>¿Necesitas ayuda?</span>
+                  <a
+                    href={`https://wa.me/${supportWhatsApp}?text=${encodeURIComponent('Hola, necesito ayuda con Rayego POS.')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-semibold text-emerald-700 underline decoration-emerald-600/50 underline-offset-2 transition-colors hover:text-emerald-800"
+                  >
+                    <MessageCircle aria-hidden className="h-3.5 w-3.5" />
+                    Contactar a soporte
+                  </a>
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
@@ -675,3 +706,4 @@ export function LoginPage() {
     </div>
   )
 }
+

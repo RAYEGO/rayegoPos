@@ -4,10 +4,11 @@ import {
   loadResolvedProjectEnvironment,
   resolveProjectEnvironment,
 } from './project-env.mjs'
+import { assertTestEnvironment } from './test-env-guard.mjs'
 
 function printUsageAndExit() {
   console.error(
-    'Uso: node scripts/run-with-project-env.mjs [--env development|production] [--print] -- <comando> [args...]',
+    'Uso: node scripts/run-with-project-env.mjs [--env development|production|local|test] [--print] -- <comando> [args...]',
   )
   process.exit(1)
 }
@@ -37,7 +38,10 @@ function parseArguments(argv) {
     printUsageAndExit()
   }
 
-  if (requestedEnv && requestedEnv !== 'development' && requestedEnv !== 'production') {
+  if (
+    requestedEnv &&
+    !['development', 'production', 'local', 'test'].includes(requestedEnv)
+  ) {
     console.error(`Entorno no soportado: ${requestedEnv}`)
     process.exit(1)
   }
@@ -96,6 +100,17 @@ const target = resolveProjectEnvironment(parsed.requestedEnv)
 if (!target.managedPlatform) {
   try {
     loadResolvedProjectEnvironment(target)
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error))
+    process.exit(1)
+  }
+}
+
+// Protección obligatoria del entorno de pruebas: valida la URL efectiva
+// (loopback + rayego_pos_test + 5432 + esquema public) antes de ejecutar.
+if (target.mode === 'test') {
+  try {
+    assertTestEnvironment(process.env)
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error))
     process.exit(1)

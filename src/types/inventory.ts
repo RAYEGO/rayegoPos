@@ -9,6 +9,7 @@ export type InventoryMovementType =
   | 'TRANSFERENCIA'
 
 export type InventoryDashboardResponse = {
+  scope?: { canConsolidate: boolean; branchId: string | null }
   summary: {
     totalAvailableUnits: number
     totalReservedUnits: number
@@ -32,6 +33,7 @@ export type InventoryDashboardResponse = {
     id: string
     productId: string
     productName: string
+    productoUsoServicioTecnico?: 'SOLO_VENTA' | 'SERVICIO_TECNICO' | 'AMBOS'
     sku: string
     unitSymbol: string
     branchId: string
@@ -101,6 +103,7 @@ export type InventoryDashboardResponse = {
       id: string
       name: string
       sku: string
+      usoServicioTecnico?: 'SOLO_VENTA' | 'SERVICIO_TECNICO' | 'AMBOS'
       unitSymbol: string
       packaging: {
         basePresentationId: string | null
@@ -151,7 +154,17 @@ export type AdjustInventoryLotPayload = {
   target: InventoryAdjustmentTarget
   operation: InventoryAdjustmentOperation
   quantity: number
-  observaciones?: string
+  observaciones: string
+}
+
+export type InventoryMovementsFilters = {
+  branchId?: string; from?: string; to?: string; userId?: string; productId?: string; search?: string
+  type?: InventoryMovementType | 'INVENTARIO_INICIAL'; page?: number; pageSize?: number
+}
+export type InventoryMovementsResponse = {
+  movements: Array<Omit<InventoryDashboardResponse['movements'][number], 'warehouseName'> & { observations: string | null }>
+  pagination: { total: number; page: number; pages: number; pageSize: number }
+  options: { users: Array<{ id: string; name: string }>; products: Array<{ id: string; name: string; sku: string }> }
 }
 
 export type TransferInventoryLotPayload = {

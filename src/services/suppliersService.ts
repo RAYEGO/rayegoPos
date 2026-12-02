@@ -3,6 +3,7 @@ import type {
   CreateSupplierPayload,
   SupplierStatusFilter,
   SuppliersDashboardResponse,
+  SupplierFollowUpResponse,
   UpdateSupplierPayload,
 } from '@/types/suppliers'
 
@@ -27,6 +28,12 @@ function buildQuery(filters: SuppliersDashboardFilters) {
 }
 
 export const suppliersService = {
+  getFollowUp(accessToken: string) {
+    return apiRequest<SupplierFollowUpResponse>('/api/suppliers/follow-up', {
+      accessToken,
+    })
+  },
+
   getDashboard(accessToken: string, filters: SuppliersDashboardFilters = {}) {
     return apiRequest<SuppliersDashboardResponse>(
       `/api/suppliers${buildQuery(filters)}`,

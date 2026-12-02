@@ -23,6 +23,13 @@ export function getEnvironmentBadge(mode?: EnvironmentMode | null): EnvironmentS
 }
 
 export const systemService = {
+  async getEnvironmentMode(options?: { accessToken?: string }): Promise<{ environment: EnvironmentMode }> {
+    return apiRequest<{ environment: EnvironmentMode }>('/api/system/environment-mode', {
+      method: 'GET',
+      accessToken: options?.accessToken,
+    })
+  },
+
   async getEnvironment(options?: { accessToken?: string }): Promise<SystemEnvironment> {
     return apiRequest<SystemEnvironment>('/api/system/environment', {
       method: 'GET',

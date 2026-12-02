@@ -2,68 +2,8 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
-
-function stripDiacritics(value: string) {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-}
-
-const UNIT_ABBREVIATION_DICTIONARY: Array<{ patterns: string[]; abbreviation: string }> = [
-  { patterns: ['unidad', 'unidade'], abbreviation: 'und' },
-  { patterns: ['caja'], abbreviation: 'cj' },
-  { patterns: ['blister', 'blíster', 'blisters'], abbreviation: 'bl' },
-  { patterns: ['tableta', 'tabletas'], abbreviation: 'tab' },
-  { patterns: ['capsula', 'cápsula', 'capsulas', 'cápsulas'], abbreviation: 'cap' },
-  { patterns: ['mililitro', 'mililitros'], abbreviation: 'ml' },
-  { patterns: ['gramo', 'gramos'], abbreviation: 'g' },
-  { patterns: ['kilogramo', 'kilogramos'], abbreviation: 'kg' },
-  { patterns: ['frasco', 'frascos'], abbreviation: 'fco' },
-  { patterns: ['paquete', 'paquetes'], abbreviation: 'paq' },
-  { patterns: ['pack', 'pck'], abbreviation: 'pack' },
-  { patterns: ['sobre', 'sobres'], abbreviation: 'sob' },
-  { patterns: ['ampolla', 'ampollas'], abbreviation: 'amp' },
-  { patterns: ['tubo', 'tubos'], abbreviation: 'tb' },
-  { patterns: ['jarabe'], abbreviation: 'jar' },
-  { patterns: ['crema'], abbreviation: 'crm' },
-  { patterns: ['pomada'], abbreviation: 'pom' },
-  { patterns: ['gotero', 'gotas'], abbreviation: 'got' },
-  { patterns: ['supositorio', 'supositorios'], abbreviation: 'sup' },
-  { patterns: ['cucharadita'], abbreviation: 'cdta' },
-  { patterns: ['cucharada'], abbreviation: 'cda' },
-  { patterns: ['libra', 'libras'], abbreviation: 'lb' },
-  { patterns: ['onza', 'onzas'], abbreviation: 'oz' },
-  { patterns: ['metro', 'metros'], abbreviation: 'm' },
-  { patterns: ['centimetro', 'centímetro', 'centimetros', 'centímetros'], abbreviation: 'cm' },
-  { patterns: ['milimetro', 'milímetro', 'milimetros', 'milímetros'], abbreviation: 'mm' },
-  { patterns: ['litro', 'litros'], abbreviation: 'l' },
-]
-
-function suggestUnitAbbreviation(name: string): string {
-  const clean = stripDiacritics(name).toLowerCase().trim()
-  if (!clean) return ''
-  for (const entry of UNIT_ABBREVIATION_DICTIONARY) {
-    if (entry.patterns.some((p) => clean === p || clean.startsWith(p + ' ') || clean.endsWith(' ' + p))) {
-      return entry.abbreviation
-    }
-  }
-  const prefixMatch = UNIT_ABBREVIATION_DICTIONARY.find((entry) => entry.patterns.some((p) => clean.startsWith(p)))
-  if (prefixMatch) return prefixMatch.abbreviation
-  const words = clean.split(/\s+/).filter(Boolean)
-  if (words.length >= 2) {
-    return words
-      .map((w) => w[0])
-      .join('')
-      .slice(0, 6)
-  }
-  const vowels = new Set(['a', 'e', 'i', 'o', 'u'])
-  const firstWord = words[0] ?? clean
-  const consonants: string[] = []
-  for (const ch of firstWord) {
-    if (!vowels.has(ch) && /[a-z]/.test(ch)) consonants.push(ch)
-  }
-  if (consonants.length >= 3) return consonants.slice(0, 3).join('')
-  if (consonants.length >= 2) return consonants.slice(0, 2).join('')
-  return firstWord.slice(0, 3)
-}
+import { suggestUnitSymbol } from '@shared/productCodes'
+import { capitalizeInitial } from '@/utils/textFormatting'
 
 const CATEGORY_PALETTE_PRESETS: { hex: string; label: string }[] = [
   { hex: '#2563EB', label: 'Azul' },
@@ -121,9 +61,12 @@ import {
   Search,
   SlidersHorizontal,
   Trash2,
+  Package,
   Copy,
+  Download,
   TestTubeDiagonal,
   X,
+  XCircle,
 } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
@@ -181,6 +124,7 @@ import { useAuthorization } from '@/hooks/useAuthorization'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 import { productsService } from '@/services/productsService'
+import { downloadCompanyCatalogForAdminPos } from '@/utils/centralProductWorkbook'
 import { COUNTRIES, DEFAULT_COUNTRY_CODE, getCountryByCode } from '@/lib/countries'
 import {
   buildSkuSuggestionForCategory,
@@ -601,6 +545,7 @@ export function ProductosPage() {
     activePrinciples: [],
   })
   const [isCatalogLoading, setIsCatalogLoading] = useState(true)
+  const [isExportingCatalog, setIsExportingCatalog] = useState(false)
   const [isOptionsLoading, setIsOptionsLoading] = useState(false)
   const [catalogError, setCatalogError] = useState<string | null>(null)
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false)
@@ -858,14 +803,16 @@ export function ProductosPage() {
   const watchedUnitNombre = unitForm.watch('nombre')
   useEffect(() => {
     if (!watchedUnitNombre || unitAbbreviationEditedRef.current) return
-    const suggestion = suggestUnitAbbreviation(watchedUnitNombre)
+    const suggestion = suggestUnitSymbol(watchedUnitNombre)
     if (suggestion) {
       unitForm.setValue('simbolo', suggestion, { shouldValidate: false })
     }
   }, [watchedUnitNombre, unitForm])
 
   const canManageMasters =
-    authorization.can('*') || authorization.hasAnyRole(['ADMIN_EMPRESA', 'ADMIN', 'SUPERVISOR'])
+    authorization.can('*') ||
+    authorization.can('productos.manage') ||
+    authorization.hasAnyRole(['ADMIN_EMPRESA', 'ADMIN', 'SUPERVISOR'])
 
   const canCreateProduct =
     authorization.can('*') ||
@@ -1870,12 +1817,33 @@ export function ProductosPage() {
     toast.error(message)
   }
 
+  async function handleExportCatalogForAdminPos() {
+    if (!accessToken || isExportingCatalog) return
+    setIsExportingCatalog(true)
+    try {
+      const response = await productsService.exportCentralCatalog(accessToken)
+      if (!response.products.length) {
+        toast.error('No hay productos para exportar.')
+        return
+      }
+      downloadCompanyCatalogForAdminPos(response.products)
+      toast.success(`${response.products.length} productos exportados para el catálogo central.`)
+    } catch (error) {
+      toast.error(getApiErrorMessage(error))
+    } finally {
+      setIsExportingCatalog(false)
+    }
+  }
+
   return (
-    <div className="space-y-4 p-4">
+    <div className="mx-auto w-full max-w-[1600px] space-y-4 p-4 md:p-6">
       {/* Header with Title and Summary Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-xl font-bold text-foreground">Productos</h1>
-        <Button variant="ghost" size="sm" onClick={() => setShowSummary(!showSummary)}>
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-bold text-foreground"><Package className="h-5 w-5 text-primary" />Productos</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Catálogo, presentaciones y existencias.</p>
+        </div>
+        <Button variant="outline" className="min-h-11" aria-expanded={showSummary} onClick={() => setShowSummary(!showSummary)}>
           Resumen
           <ChevronDown
             className={`ml-1 h-4 w-4 transition-transform ${
@@ -1887,12 +1855,12 @@ export function ProductosPage() {
 
       {/* KPIs Section (Collapsible on Mobile) */}
       {showSummary && (
-        <div className="flex flex-wrap gap-3">
+        <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
           <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
             <PackagePlus className="h-4 w-4 text-muted-foreground" />
             <div className="flex flex-col">
               <span className="text-lg font-bold text-foreground">{portfolioMetrics.activeCatalog}</span>
-              <span className="text-xs text-muted-foreground">SKU</span>
+              <span className="text-xs text-muted-foreground">SKU activos</span>
             </div>
           </div>
           <div className="flex items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2">
@@ -1921,7 +1889,7 @@ export function ProductosPage() {
 
       {/* Tabs, Filters, and New Product Button */}
       <div
-        className="sticky top-0 z-30 -mx-4 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
+        className="sticky top-0 z-30 rounded-xl border bg-background/95 shadow-softSm backdrop-blur supports-[backdrop-filter]:bg-background/80"
         style={{ WebkitBackdropFilter: 'blur(12px)' }}
       >
         <div className="mx-auto w-full max-w-[1600px] space-y-3 px-4 py-3">
@@ -1931,13 +1899,28 @@ export function ProductosPage() {
             className="w-full"
           >
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-              <TabsList>
-                <TabsTrigger value="catalogo">Catálogo</TabsTrigger>
-                <TabsTrigger value="maestros">Maestros</TabsTrigger>
+              <TabsList className="h-auto flex-wrap gap-1 rounded-lg border p-1">
+                <TabsTrigger value="catalogo" className="min-h-10 gap-2"><Package className="h-4 w-4" />Catálogo</TabsTrigger>
+                <TabsTrigger value="maestros" className="min-h-10 gap-2"><Layers className="h-4 w-4" />Maestros</TabsTrigger>
               </TabsList>
               <div className="ml-auto flex items-center gap-2">
+                {canCreateProduct ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-h-11"
+                    onClick={() => void handleExportCatalogForAdminPos()}
+                    disabled={isExportingCatalog}
+                    title="Exporta productos y presentaciones, sin precios ni datos de inventario."
+                  >
+                    <Download className="h-4 w-4" />
+                    <span className="whitespace-nowrap">{isExportingCatalog ? 'Exportando…' : 'Exportar para Admin POS'}</span>
+                  </Button>
+                ) : null}
                 <Button
                   size="sm"
+                  className="min-h-11"
                   onClick={openCreateDialog}
                   disabled={isOptionsLoading || !canCreateProduct}
                 >
@@ -1948,14 +1931,15 @@ export function ProductosPage() {
             </div>
 
             <TabsContent value="catalogo" className="space-y-2 pt-2">
-              <div className="flex flex-wrap items-stretch gap-2 sm:gap-3">
-                <div className="relative flex-[1_1_500px] min-w-[260px]">
+              <div className="flex flex-wrap items-stretch gap-3">
+                <div className="relative min-w-0 flex-[1_1_320px]">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                     placeholder="Buscar por SKU, nombre, código o principio activo"
-                    className="h-9 pl-9"
+                    aria-label="Buscar productos"
+                    className="h-11 pl-9"
                   />
                 </div>
 
@@ -1964,7 +1948,7 @@ export function ProductosPage() {
                     value={statusFilter}
                     onValueChange={(value) => setStatusFilter(value as 'TODOS' | ProductStatus)}
                   >
-                    <SelectTrigger className="h-9 w-[128px]">
+                    <SelectTrigger className="h-11 w-[148px]" aria-label="Filtrar por estado">
                       <SelectValue placeholder="Estado" />
                     </SelectTrigger>
                     <SelectContent>
@@ -1981,7 +1965,7 @@ export function ProductosPage() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-9 relative"
+                        className="relative h-11"
                       >
                         <SlidersHorizontal className="mr-1.5 h-4 w-4" />
                         <span className="whitespace-nowrap">Filtros</span>
@@ -2181,7 +2165,7 @@ export function ProductosPage() {
                 <Card key={product.id} className="p-4">
                   <div className="flex items-start gap-3">
                     <div className="h-14 w-14 rounded-lg border bg-muted flex items-center justify-center text-2xl">
-                      📦
+                      <Package className="h-7 w-7 text-primary/70" />
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-start justify-between">
@@ -2198,7 +2182,7 @@ export function ProductosPage() {
                         </div>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+                            <Button variant="outline" size="icon" className="h-11 w-11" aria-label={`Acciones de ${product.name}`}>
                               <MoreVertical className="h-4 w-4" />
                             </Button>
                           </DropdownMenuTrigger>
@@ -2293,11 +2277,11 @@ export function ProductosPage() {
                     <TableHeader>
                       <TableRow>
                         <TableHead className="w-[300px]">Producto</TableHead>
-                        <TableHead className="hidden lg:table-cell">Categoría</TableHead>
-                        <TableHead className="hidden md:table-cell">Precio</TableHead>
+                        <TableHead className="hidden xl:table-cell">Categoría</TableHead>
+                        <TableHead className="text-right">Precio</TableHead>
                         <TableHead>Stock</TableHead>
-                        <TableHead className="hidden lg:table-cell">Lotes</TableHead>
-                        <TableHead className="hidden xl:table-cell">Vencimiento</TableHead>
+                        <TableHead className="hidden xl:table-cell">Lotes</TableHead>
+                        <TableHead>Vencimiento</TableHead>
                         <TableHead className="w-[80px] text-right">Acciones</TableHead>
                       </TableRow>
                     </TableHeader>
@@ -2306,12 +2290,12 @@ export function ProductosPage() {
                         <TableRow key={product.id}>
                           <TableCell>
                             <div className="flex items-center gap-3">
-                              <div className="h-10 w-10 rounded-lg border bg-muted flex items-center justify-center text-lg">
-                                📦
+                              <div className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-lg border bg-primary/5 xl:flex">
+                                <Package className="h-5 w-5 text-primary/70" />
                               </div>
                               <div className="min-w-0">
-                                <p className="font-medium text-foreground truncate">{product.name}</p>
-                                <p className="text-xs text-muted-foreground truncate">
+                                <p className="min-w-[140px] max-w-[280px] break-words font-medium text-foreground">{product.name}</p>
+                                <p className="mt-1 max-w-[280px] text-xs text-muted-foreground">
                                   {product.sku}
                                   {(product.commercialType ?? product.medicationType)
                                     ? ` · ${product.commercialType ?? product.medicationType}`
@@ -2322,29 +2306,30 @@ export function ProductosPage() {
                               </div>
                             </div>
                           </TableCell>
-                          <TableCell className="hidden lg:table-cell">
+                          <TableCell className="hidden xl:table-cell">
                             <Badge variant="outline">{product.category}</Badge>
                           </TableCell>
-                          <TableCell className="hidden md:table-cell">
-                            <p className="font-medium text-sm">{formatCurrency(product.salePrice)}</p>
+                          <TableCell className="text-right">
+                            <p className="whitespace-nowrap text-sm font-semibold tabular-nums">{formatCurrency(product.salePrice)}</p>
                           </TableCell>
                           <TableCell>
                             <Badge variant={getStockVariant(product)}>
                               {product.stockUnits.toFixed(0)} {product.unitSymbol}
                             </Badge>
+                            <p className="mt-1 text-xs text-muted-foreground xl:hidden">Lotes: {product.lotCount}</p>
                           </TableCell>
-                          <TableCell className="hidden lg:table-cell">
+                          <TableCell className="hidden xl:table-cell">
                             <Badge variant={product.lotCount > 0 ? 'info' : 'outline'}>
                               {product.lotCount}
                             </Badge>
                           </TableCell>
-                          <TableCell className="hidden xl:table-cell text-sm text-muted-foreground">
+                          <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
                             {formatDate(product.nextExpiry)}
                           </TableCell>
                           <TableCell className="text-right">
                             <DropdownMenu>
                               <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+                                <Button variant="outline" size="icon" className="h-11 w-11" aria-label={`Acciones de ${product.name}`}>
                                   <MoreVertical className="h-4 w-4" />
                                 </Button>
                               </DropdownMenuTrigger>
@@ -2469,7 +2454,7 @@ export function ProductosPage() {
           }}
         >
           <SidePanelContent className="p-0">
-            <form className="flex h-full flex-col" onSubmit={form.handleSubmit(handleCreateProduct, handleCreateProductInvalid)}>
+            <form className="flex h-full min-h-0 flex-col" onSubmit={form.handleSubmit(handleCreateProduct, handleCreateProductInvalid)}>
               <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
                 <div className="space-y-1">
                   <p className="text-base font-semibold text-foreground">
@@ -2483,7 +2468,7 @@ export function ProductosPage() {
                   type="button"
                   variant="ghost"
                   size="icon"
-                  className="h-9 w-9"
+                  className="h-10 w-10"
                   onClick={() => {
                     const anyChildOpen = isPackagingDialogOpen || isPackagingGuideOpen || masterDialogOpen
                     if (anyChildOpen) return
@@ -2501,7 +2486,7 @@ export function ProductosPage() {
 
             <div
               ref={createDialogContentRef}
-              className={`flex-1 px-6 py-4 ${isPackagingDialogOpen ? 'overflow-hidden' : 'overflow-y-auto'}`}
+              className={`min-h-0 flex-1 px-4 py-4 sm:px-6 ${isPackagingDialogOpen ? 'overflow-hidden' : 'overflow-y-auto'}`}
             >
               <div className="grid gap-4">
                 <div className="grid gap-3 md:grid-cols-2">
@@ -2578,8 +2563,30 @@ export function ProductosPage() {
 
               <div className="space-y-1.5 md:col-span-2">
                 <label className="text-xs font-medium">Nombre comercial</label>
-                <Input {...form.register('nombre')} placeholder="Paracetamol 500 mg tabletas" />
+                <Input {...form.register('nombre', { onBlur: (event) => {
+                  const formatted = capitalizeInitial(event.currentTarget.value)
+                  if (formatted !== event.currentTarget.value) form.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                } })} placeholder="Paracetamol 500 mg tabletas" />
                 <FieldError message={form.formState.errors.nombre?.message} />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium" htmlFor="product-concentration">Concentración <span className="font-normal text-muted-foreground">(opcional)</span></label>
+                <Input id="product-concentration" {...form.register('concentracion')} placeholder="500 mg, 250 mg/5 ml" maxLength={120} />
+                <FieldError message={form.formState.errors.concentracion?.message} />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium" htmlFor="product-barcode">Código de barras <span className="font-normal text-muted-foreground">(opcional)</span></label>
+                <Input id="product-barcode" {...form.register('codigoBarras')} placeholder="Escanea o escribe el código" maxLength={50} inputMode="numeric" />
+                <FieldError message={form.formState.errors.codigoBarras?.message} />
+                <p className="text-[11px] text-muted-foreground">Quedará guardado para habilitar la búsqueda con lector en una siguiente versión.</p>
+              </div>
+
+              <div className="space-y-1.5 md:col-span-2">
+                <label className="text-xs font-medium" htmlFor="product-sanitary-registration">Registro sanitario <span className="font-normal text-muted-foreground">(opcional)</span></label>
+                <Input id="product-sanitary-registration" {...form.register('registroSanitario')} placeholder="Ej. E-12345" maxLength={100} />
+                <FieldError message={form.formState.errors.registroSanitario?.message} />
               </div>
 
               <div className="space-y-1.5">
@@ -2590,7 +2597,8 @@ export function ProductosPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-8 w-8 p-0"
+                      className="h-10 w-10 p-0"
+                      aria-label="Nueva categoría"
                       onClick={() => openCreateMaster('categoria', 'categoriaId')}
                     >
                       <Plus className="h-4 w-4" />
@@ -2624,7 +2632,8 @@ export function ProductosPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-8 w-8 p-0"
+                      className="h-10 w-10 p-0"
+                      aria-label="Nuevo laboratorio"
                       onClick={() => openCreateMaster('laboratorio', 'laboratorioId')}
                     >
                       <Plus className="h-4 w-4" />
@@ -2661,7 +2670,7 @@ export function ProductosPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-8 w-8 p-0"
+                      className="h-10 w-10 p-0"
                       onClick={() => openCreateMaster('unidad', 'unidadMedidaId')}
                     >
                       <Plus className="h-4 w-4" />
@@ -2697,7 +2706,7 @@ export function ProductosPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-8 w-8 p-0"
+                      className="h-10 w-10 p-0"
                       onClick={() => openCreateMaster('tipoMedicamento', 'tipoMedicamentoId')}
                     >
                       <Plus className="h-4 w-4" />
@@ -2733,7 +2742,7 @@ export function ProductosPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-8 w-8 p-0"
+                      className="h-10 w-10 p-0"
                       onClick={() => openCreateMaster('principioActivo', 'principioActivoId')}
                     >
                       <Plus className="h-4 w-4" />
@@ -2849,7 +2858,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" disabled={isSubmitting}>
+                <Button type="submit" variant="success" className="min-h-11" disabled={isSubmitting}>
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -3268,7 +3277,7 @@ export function ProductosPage() {
               className="gap-1.5"
             >
               <BookOpen className="h-4 w-4" />
-              📖 Ver guía
+              Ver guía
             </Button>
             <div className="flex shrink-0 items-center gap-2">
               <Button
@@ -3349,21 +3358,21 @@ export function ProductosPage() {
               <p className="text-[12px] font-medium text-muted-foreground uppercase tracking-wide">Ejemplo visual</p>
               <div className="mt-2.5 space-y-1.5 text-[13px]">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-base">📦</span>
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-base"><Package className="h-4 w-4 text-primary" /></span>
                   <span className="font-semibold">Caja</span>
                 </div>
                 <div className="pl-9 text-[12px] text-muted-foreground">
                   ↓ contiene <span className="font-semibold text-foreground">10</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-base">📋</span>
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary/10"><Layers className="h-4 w-4 text-primary" /></span>
                   <span className="font-semibold">Blíster</span>
                 </div>
                 <div className="pl-9 text-[12px] text-muted-foreground">
                   ↓ contiene <span className="font-semibold text-foreground">12</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary/10 text-base">💊</span>
+                  <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary/10"><Pill className="h-4 w-4 text-primary" /></span>
                   <span className="font-semibold">Tabletas</span>
                 </div>
               </div>
@@ -3397,11 +3406,11 @@ export function ProductosPage() {
               </p>
               <div className="mt-2 grid gap-2 sm:grid-cols-2 text-[12px]">
                 <div className="rounded-md border border-success/30 bg-success/5 px-2.5 py-2">
-                  <span className="font-semibold text-success">✓ Correcto</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-success"><CheckCircle2 className="h-4 w-4" />Correcto</span>
                   <p className="mt-0.5">Caja → Blíster → Tableta</p>
                 </div>
                 <div className="rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-2">
-                  <span className="font-semibold text-destructive">✗ Incorrecto</span>
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-destructive"><XCircle className="h-4 w-4" />Incorrecto</span>
                   <p className="mt-0.5">Tableta → Blíster → Caja</p>
                 </div>
               </div>
@@ -3409,7 +3418,7 @@ export function ProductosPage() {
 
             <div className="rounded-lg border border-dashed p-3 text-[12px] leading-relaxed text-muted-foreground">
               <p>
-                Tip: si necesitas volver a consultarla, pulsa <span className="font-semibold text-foreground">📖 Ver guía</span> en la ventana de configuración.
+                Puedes volver a consultarla desde <span className="inline-flex items-center gap-1 font-semibold text-foreground"><BookOpen className="h-3.5 w-3.5" />Ver guía</span> en la ventana de configuración.
               </p>
             </div>
           </div>
@@ -3432,7 +3441,7 @@ export function ProductosPage() {
                 }}
               />
               <label htmlFor="dont-show-packaging-guide-global" className="text-[12px] text-muted-foreground cursor-pointer">
-                Recordar que puedo abrir la guía desde el botón 📖 Ver guía
+                Recordar que puedo abrir la guía desde el botón Ver guía
               </label>
             </div>
             <div className="flex gap-2">
@@ -3701,7 +3710,10 @@ export function ProductosPage() {
                 </div>
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-medium">Nombre</label>
-                  <Input {...categoryForm.register('nombre')} placeholder="Analgésicos" disabled={isMasterSubmitting} />
+                  <Input {...categoryForm.register('nombre', { onBlur: (event) => {
+                    const formatted = capitalizeInitial(event.currentTarget.value)
+                    if (formatted !== event.currentTarget.value) categoryForm.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                  } })} placeholder="Analgésicos" disabled={isMasterSubmitting} />
                   <FieldError message={categoryForm.formState.errors.nombre?.message} />
                   <p className="text-xs text-muted-foreground">Código generado automáticamente desde el nombre.</p>
                 </div>
@@ -3784,25 +3796,29 @@ export function ProductosPage() {
                         <div className="flex items-center justify-between gap-2">
                           <label className="text-xs font-medium">Color (opcional)</label>
                           {normalized ? (
-                            <button
+                            <Button
                               type="button"
+                              variant="ghost"
+                              size="sm"
                               onClick={() => field.onChange('')}
-                              className="text-[11px] text-muted-foreground underline-offset-2 hover:underline disabled:opacity-50"
+                              className="h-8 px-2 text-[11px] text-muted-foreground"
                               disabled={isMasterSubmitting}
                             >
                               Sin color
-                            </button>
+                            </Button>
                           ) : null}
                         </div>
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                           <div
                             className="flex min-h-10 flex-1 items-center gap-2 rounded-md border bg-background px-3 py-2"
                           >
-                            <button
+                            <Button
                               type="button"
+                              variant="ghost"
+                              size="sm"
                               onClick={() => !isMasterSubmitting && document.getElementById(nativeId)?.click()}
                               disabled={isMasterSubmitting}
-                              className="group flex items-center gap-2 rounded-md px-1 outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+                              className="group h-8 gap-2 px-2"
                             >
                               <span
                                 aria-hidden
@@ -3825,7 +3841,7 @@ export function ProductosPage() {
                               <span className="text-sm font-medium text-foreground">
                                 {normalized || 'Sin color'}
                               </span>
-                            </button>
+                            </Button>
                             <span className="hidden text-xs tabular-nums text-muted-foreground sm:inline">
                               {normalized || '—'}
                             </span>
@@ -3943,7 +3959,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
+                <Button type="submit" variant="success" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
                   Guardar
                 </Button>
               </DialogFooter>
@@ -3955,7 +3971,10 @@ export function ProductosPage() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5 sm:col-span-2">
                   <label className="text-xs font-medium">Nombre</label>
-                  <Input {...laboratoryForm.register('nombre')} disabled={isMasterSubmitting} />
+                  <Input {...laboratoryForm.register('nombre', { onBlur: (event) => {
+                    const formatted = capitalizeInitial(event.currentTarget.value)
+                    if (formatted !== event.currentTarget.value) laboratoryForm.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                  } })} disabled={isMasterSubmitting} />
                   <FieldError message={laboratoryForm.formState.errors.nombre?.message} />
                 </div>
                 <Controller
@@ -4024,7 +4043,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
+                <Button type="submit" variant="success" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
                   Guardar
                 </Button>
               </DialogFooter>
@@ -4037,7 +4056,10 @@ export function ProductosPage() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium">Nombre</label>
                   <Input
-                    {...medicationTypeForm.register('nombre')}
+                    {...medicationTypeForm.register('nombre', { onBlur: (event) => {
+                      const formatted = capitalizeInitial(event.currentTarget.value)
+                      if (formatted !== event.currentTarget.value) medicationTypeForm.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                    } })}
                     placeholder="Genérico"
                     disabled={isMasterSubmitting}
                   />
@@ -4079,7 +4101,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
+                <Button type="submit" variant="success" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
                   Guardar
                 </Button>
               </DialogFooter>
@@ -4092,7 +4114,10 @@ export function ProductosPage() {
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium">Nombre</label>
                   <Input
-                    {...activePrincipleForm.register('nombre')}
+                    {...activePrincipleForm.register('nombre', { onBlur: (event) => {
+                      const formatted = capitalizeInitial(event.currentTarget.value)
+                      if (formatted !== event.currentTarget.value) activePrincipleForm.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                    } })}
                     placeholder="Paracetamol"
                     disabled={isMasterSubmitting}
                   />
@@ -4134,7 +4159,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
+                <Button type="submit" variant="success" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
                   Guardar
                 </Button>
               </DialogFooter>
@@ -4146,7 +4171,10 @@ export function ProductosPage() {
               <div className="grid gap-3">
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium">Nombre</label>
-                  <Input {...presentationForm.register('nombre')} disabled={isMasterSubmitting} />
+                  <Input {...presentationForm.register('nombre', { onBlur: (event) => {
+                    const formatted = capitalizeInitial(event.currentTarget.value)
+                    if (formatted !== event.currentTarget.value) presentationForm.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                  } })} disabled={isMasterSubmitting} />
                   <FieldError message={presentationForm.formState.errors.nombre?.message} />
                 </div>
                 <div className="space-y-1.5">
@@ -4184,7 +4212,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
+                <Button type="submit" variant="success" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
                   Guardar
                 </Button>
               </DialogFooter>
@@ -4196,7 +4224,10 @@ export function ProductosPage() {
               <div className="grid gap-3">
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium">Nombre *</label>
-                  <Input {...unitForm.register('nombre')} disabled={isMasterSubmitting} />
+                  <Input {...unitForm.register('nombre', { onBlur: (event) => {
+                    const formatted = capitalizeInitial(event.currentTarget.value)
+                    if (formatted !== event.currentTarget.value) unitForm.setValue('nombre', formatted, { shouldDirty: true, shouldValidate: true })
+                  } })} disabled={isMasterSubmitting} />
                   <FieldError message={unitForm.formState.errors.nombre?.message} />
                   <p className="text-xs text-muted-foreground">Código generado automáticamente desde el nombre.</p>
                 </div>
@@ -4205,7 +4236,7 @@ export function ProductosPage() {
                   <Input
                     {...unitForm.register('simbolo', {
                       onBlur: (e) => {
-                        if (e.target.value !== watchedUnitNombre && e.target.value !== suggestUnitAbbreviation(watchedUnitNombre)) {
+                        if (e.target.value !== watchedUnitNombre && e.target.value !== suggestUnitSymbol(watchedUnitNombre)) {
                           unitAbbreviationEditedRef.current = true
                         }
                       },
@@ -4261,7 +4292,7 @@ export function ProductosPage() {
                 >
                   Cancelar
                 </Button>
-                <Button type="submit" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
+                <Button type="submit" variant="success" size="sm" disabled={!canManageMasters || isMasterSubmitting}>
                   Guardar
                 </Button>
               </DialogFooter>

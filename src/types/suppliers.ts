@@ -33,6 +33,29 @@ export type SuppliersDashboardResponse = {
   }
 }
 
+export type SupplierFollowUpItem = {
+  id: string
+  purchaseCode: string
+  supplierId: string
+  supplierName: string
+  branchId: string
+  branchName: string
+  expectedAt: string
+  daysOverdue: number
+  daysUntilExpected: number
+  logisticsStatus: string
+  kind: 'PENDIENTE_RECEPCION' | 'RECEPCION_PARCIAL'
+}
+
+export type SupplierFollowUpResponse = {
+  summary: {
+    overdue: number
+    dueToday: number
+    partial: number
+  }
+  items: SupplierFollowUpItem[]
+}
+
 export type CreateSupplierPayload = {
   tipoPersona?: string
   tipoDocumento?: string
