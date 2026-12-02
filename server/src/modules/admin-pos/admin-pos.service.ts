@@ -2051,17 +2051,19 @@ export async function listEmpresaSucursales(
   const users = await prisma.usuario.findMany({
     where: {
       empresaId,
+      activo: true,
+      archivedAt: null,
       deletedAt: null,
       OR: [
         { sucursalId: { in: branchIds } },
-        { usuarioSucursales: { some: { sucursalId: { in: branchIds }, deletedAt: null } } },
+        { usuarioSucursales: { some: { sucursalId: { in: branchIds }, activo: true, deletedAt: null } } },
       ],
     },
     select: {
       id: true,
       sucursalId: true,
       usuarioSucursales: {
-        where: { sucursalId: { in: branchIds }, deletedAt: null },
+        where: { sucursalId: { in: branchIds }, activo: true, deletedAt: null },
         select: { sucursalId: true },
       },
     },
@@ -2190,10 +2192,12 @@ export async function updateEmpresaSucursal(
   const usuariosAsignados = await prisma.usuario.count({
     where: {
       empresaId,
+      activo: true,
+      archivedAt: null,
       deletedAt: null,
       OR: [
         { sucursalId },
-        { usuarioSucursales: { some: { sucursalId, deletedAt: null } } },
+        { usuarioSucursales: { some: { sucursalId, activo: true, deletedAt: null } } },
       ],
     },
   })
@@ -2217,10 +2221,12 @@ export async function deleteEmpresaSucursal(
     prisma.usuario.count({
       where: {
         empresaId,
+        activo: true,
+        archivedAt: null,
         deletedAt: null,
         OR: [
           { sucursalId },
-          { usuarioSucursales: { some: { sucursalId, deletedAt: null } } },
+          { usuarioSucursales: { some: { sucursalId, activo: true, deletedAt: null } } },
         ],
       },
     }),
