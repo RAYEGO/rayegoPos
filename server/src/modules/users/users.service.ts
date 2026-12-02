@@ -9,6 +9,11 @@ import type { AuthRole, AuthPermission } from '../auth/auth.types.js'
 import { getRoleLabel, rolePermissions } from '../auth/auth.permissions.js'
 
 const SALT_ROUNDS = 12
+const COMPANY_WIDE_ADMIN_ROLES = new Set<AuthRole>([
+  'ADMIN_EMPRESA',
+  'ADMIN_BOTICA',
+  'ADMIN_SERVICIO_TECNICO',
+])
 
 type HttpError = Error & { statusCode: number }
 
@@ -407,7 +412,11 @@ export async function createUser(
 
   if (companyId) await assertPlanCapacity(companyId, 'usuarios')
 
-  const requiresBranches = payload.role !== 'ADMIN_POS'
+  if (COMPANY_WIDE_ADMIN_ROLES.has(payload.role) && !companyId) {
+    throw createHttpError(400, 'Este rol requiere una empresa asociada.')
+  }
+
+  const requiresBranches = payload.role !== 'ADMIN_POS' && !COMPANY_WIDE_ADMIN_ROLES.has(payload.role)
 
   if (payload.role === 'ADMIN_POS' && !isPlatform) {
     throw createHttpError(403, 'Solo el administrador de plataforma puede crear ADMIN_POS.')
@@ -599,7 +608,11 @@ export async function updateUser(
     throw createHttpError(403, 'Solo el administrador de plataforma puede asignar el rol ADMIN_POS.')
   }
 
-  const requiresBranches = payload.role !== 'ADMIN_POS'
+  if (COMPANY_WIDE_ADMIN_ROLES.has(payload.role) && !effectiveCompanyId) {
+    throw createHttpError(400, 'Este rol requiere una empresa asociada.')
+  }
+
+  const requiresBranches = payload.role !== 'ADMIN_POS' && !COMPANY_WIDE_ADMIN_ROLES.has(payload.role)
 
   const rol = await resolveRoleByCodigo(payload.role)
 
@@ -723,7 +736,7 @@ export async function updateUser(
         })
       }
     } else {
-      // ADMIN_POS: no necesita sucursales; marcamos las existentes como borradas
+      // Los roles con acceso global a la empresa no requieren asignaciones individuales.
       if (existing.usuarioSucursales.length > 0) {
         await tx.usuarioSucursal.updateMany({
           where: { id: { in: existing.usuarioSucursales.map((u) => u.id) } },

@@ -125,6 +125,13 @@ type UsersFilters = {
   branchId: 'TODAS' | string
 }
 
+const ROLES_WITHOUT_BRANCH_ASSIGNMENT = new Set<AuthRole>([
+  'ADMIN_POS',
+  'ADMIN_EMPRESA',
+  'ADMIN_BOTICA',
+  'ADMIN_SERVICIO_TECNICO',
+])
+
 const usersFormSchema = z
   .object({
     firstName: z.string().min(1, 'Ingresa los nombres.'),
@@ -147,7 +154,7 @@ const usersFormSchema = z
   })
   .refine(
     (data) => {
-      const requiresBranches = data.role !== 'ADMIN_POS'
+      const requiresBranches = !ROLES_WITHOUT_BRANCH_ASSIGNMENT.has(data.role)
       if (!requiresBranches) return true
       return Array.isArray(data.branchIds) && data.branchIds.length > 0
     },
@@ -185,6 +192,13 @@ function formatBranchSummary(branchNames: string[]) {
   return `${branchNames.length} sucursales`
 }
 
+function getUserBranchSummary(user: UsersModuleUserRecord, branchNameMap: Record<string, string>) {
+  if (['ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(user.primaryRole)) {
+    return 'Todas las sucursales'
+  }
+  return formatBranchSummary((user.branchIds ?? []).map((branchId) => branchNameMap[branchId]).filter(Boolean))
+}
+
 export function UsuariosPage() {
   const { can, hasRole, hasAnyRole } = useAuthorization()
   const { session } = useAuth()
@@ -203,6 +217,7 @@ export function UsuariosPage() {
   const [branches, setBranches] = useState<Branch[]>([])
   const [platformCompanies, setPlatformCompanies] = useState<EmpresaListItem[]>([])
   const [companyBranches, setCompanyBranches] = useState<Branch[]>([])
+  const [editingCompanyBranches, setEditingCompanyBranches] = useState<Branch[]>([])
   const [loadingCompanyBranches, setLoadingCompanyBranches] = useState(false)
   const [users, setUsers] = useState<UsersModuleUserRecord[]>([])
   const [_loadingBranches, setLoadingBranches] = useState(false)
@@ -311,8 +326,8 @@ export function UsuariosPage() {
   }, [branches, companyBranches])
 
   const assignableBranches = useMemo(
-    () => branches.filter((branch) => branch.activo),
-    [branches],
+    () => (canSeePlatformUsers ? companyBranches : branches).filter((branch) => branch.activo),
+    [branches, canSeePlatformUsers, companyBranches],
   )
 
   const visibleRoleDefinitions = useMemo(() => {
@@ -409,6 +424,24 @@ export function UsuariosPage() {
 
   function openEditUserDialog(user: UsersModuleUserRecord) {
     setEditingUser(user)
+    setEditingCompanyBranches([])
+    if (canSeePlatformUsers && user.empresaId && accessToken) {
+      void adminPosService.listEmpresaSucursales(accessToken, user.empresaId)
+        .then((rows) => setEditingCompanyBranches(rows.map((branch) => ({
+          id: branch.id,
+          nombre: branch.nombre,
+          codigo: branch.codigo,
+          direccion: branch.direccion,
+          ubigeo: null,
+          codigoLocalSunat: '0000',
+          telefono: branch.telefono,
+          email: branch.email,
+          activo: branch.activo,
+        }))))
+        .catch(() => setEditingCompanyBranches([]))
+    } else {
+      setEditingCompanyBranches(branches)
+    }
     userForm.reset({
       firstName: user.firstName,
       lastName: user.lastName,
@@ -419,7 +452,7 @@ export function UsuariosPage() {
       password: '',
       confirmPassword: '',
       role: user.primaryRole,
-      branchIds: user.branchIds,
+      branchIds: ROLES_WITHOUT_BRANCH_ASSIGNMENT.has(user.primaryRole) ? [] : user.branchIds,
       isActive: user.status === 'ACTIVO',
       mustChangePassword: user.mustChangePassword,
       mfaEnabled: user.mfaEnabled,
@@ -450,7 +483,7 @@ export function UsuariosPage() {
         username: values.username,
         password: values.password,
         role: values.role,
-        branchIds: values.branchIds,
+        branchIds: ROLES_WITHOUT_BRANCH_ASSIGNMENT.has(values.role) ? [] : values.branchIds,
         isActive: values.isActive,
         mustChangePassword: values.mustChangePassword,
       }
@@ -713,10 +746,7 @@ export function UsuariosPage() {
                 </div>
               ) : (
                 filteredUsers.map((user) => {
-                  const branchNames = (user.branchIds ?? [])
-                    .map((branchId) => branchNameMap[branchId])
-                    .filter(Boolean)
-                  const branchSummary = formatBranchSummary(branchNames)
+                  const branchSummary = getUserBranchSummary(user, branchNameMap)
 
                   return (
                     <div key={user.id} className="rounded-2xl border p-4">
@@ -827,10 +857,7 @@ export function UsuariosPage() {
                     </TableRow>
                   ) : (
                     filteredUsers.map((user) => {
-                      const branchNames = user.branchIds
-                        .map((branchId) => branchNameMap[branchId])
-                        .filter(Boolean)
-                      const branchSummary = formatBranchSummary(branchNames)
+                      const branchSummary = getUserBranchSummary(user, branchNameMap)
 
                       return (
                         <TableRow key={user.id}>
@@ -1130,6 +1157,18 @@ export function UsuariosPage() {
                   </div>
                 </div>
 
+                {ROLES_WITHOUT_BRANCH_ASSIGNMENT.has(userForm.watch('role')) ? (
+                  <div className="rounded-2xl border border-primary/20 bg-primary/5 p-4">
+                    <p className="text-sm font-semibold text-foreground">
+                      {userForm.watch('role') === 'ADMIN_POS' ? 'Acceso de plataforma' : 'Acceso a todas las sucursales'}
+                    </p>
+                    <p className="mt-1 text-small text-muted-foreground">
+                      {userForm.watch('role') === 'ADMIN_POS'
+                        ? 'El Administrador POS opera a nivel plataforma y no se asigna a sucursales.'
+                        : 'El administrador de la empresa puede operar en todas sus sucursales activas. No necesita asignación individual.'}
+                    </p>
+                  </div>
+                ) : (
                 <div className="rounded-2xl border p-4">
                   <div className="space-y-1">
                     <p className="text-sm font-semibold text-foreground">Sucursales autorizadas</p>
@@ -1138,7 +1177,7 @@ export function UsuariosPage() {
                     </p>
                   </div>
                   <div className="mt-4 space-y-3">
-                    {assignableBranches.map((branch) => (
+                    {(editingUser ? editingCompanyBranches.filter((branch) => branch.activo) : assignableBranches).map((branch) => (
                       <label
                         key={branch.id}
                         className="flex items-center gap-3 rounded-xl border px-3 py-2"
@@ -1152,7 +1191,7 @@ export function UsuariosPage() {
                     ))}
                     {editingUser &&
                       (editingUser.branchIds ?? [])
-                        .map((bid) => branches.find((b) => b.id === bid))
+                        .map((bid) => editingCompanyBranches.find((b) => b.id === bid) ?? branches.find((b) => b.id === bid))
                         .filter((b): b is Branch => {
                           if (!b) return false
                           return !b.activo
@@ -1172,7 +1211,7 @@ export function UsuariosPage() {
                             </span>
                           </label>
                         ))}
-                    {assignableBranches.length === 0 && (!editingUser || editingUser.branchIds.length === 0) && (
+                    {(editingUser ? editingCompanyBranches.filter((branch) => branch.activo).length : assignableBranches.length) === 0 && (!editingUser || editingUser.branchIds.length === 0) && (
                       <p className="text-small text-muted-foreground italic">
                         No hay sucursales activas disponibles para asignar.
                       </p>
@@ -1184,6 +1223,7 @@ export function UsuariosPage() {
                     ) : null}
                   </div>
                 </div>
+                )}
 
                 <div className="rounded-2xl border p-4">
                   <div className="space-y-1">
