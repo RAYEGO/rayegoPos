@@ -8,6 +8,7 @@ import {
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
+import { DEFAULT_OPERATION_TIME_ZONE } from '../../lib/timeZoneDate.js'
 
 type DashboardFilters = {
   branchId?: string
@@ -23,16 +24,47 @@ function decimalToNumber(value: Prisma.Decimal | number | null | undefined) {
   return Number(value ?? 0)
 }
 
-function startOfDay(date: Date) {
-  const normalized = new Date(date)
-  normalized.setHours(0, 0, 0, 0)
-  return normalized
+function getDatePartsInTimeZone(date: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date)
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  return {
+    year: Number(values.year),
+    month: Number(values.month),
+    day: Number(values.day),
+  }
 }
 
-function addDays(date: Date, days: number) {
-  const nextDate = new Date(date)
-  nextDate.setDate(nextDate.getDate() + days)
-  return nextDate
+function startOfDateInTimeZone(date: Date, timeZone: string, calendarDayOffset = 0) {
+  const { year, month, day } = getDatePartsInTimeZone(date, timeZone)
+  const targetAsUtc = Date.UTC(year, month - 1, day + calendarDayOffset)
+  let utcMilliseconds = targetAsUtc
+
+  // Convert the requested local midnight into UTC without relying on the
+  // Railway host timezone (which is commonly UTC).
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const represented = getDatePartsInTimeZone(new Date(utcMilliseconds), timeZone)
+    const representedAsUtc = Date.UTC(represented.year, represented.month - 1, represented.day)
+    const localTime = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(utcMilliseconds))
+    const timeValues = Object.fromEntries(localTime.map((part) => [part.type, part.value]))
+    const representedMilliseconds = representedAsUtc +
+      Number(timeValues.hour) * 3_600_000 +
+      Number(timeValues.minute) * 60_000 +
+      Number(timeValues.second) * 1_000
+    utcMilliseconds += targetAsUtc - representedMilliseconds
+  }
+
+  return new Date(utcMilliseconds)
 }
 
 function formatDate(value: Date) {
@@ -49,8 +81,17 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
   if (filters.branchId && filters.branchId !== branchId) {
     throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
   }
-  const today = startOfDay(new Date())
-  const expiringUntil = addDays(today, 30)
+  const branchSettings = branchId
+    ? await prisma.sucursal.findFirst({
+        where: { id: branchId, deletedAt: null },
+        select: { empresa: { select: { zonaHoraria: true } } },
+      })
+    : null
+  const timeZone = branchSettings?.empresa.zonaHoraria || DEFAULT_OPERATION_TIME_ZONE
+  const now = new Date()
+  const today = startOfDateInTimeZone(now, timeZone)
+  const tomorrow = startOfDateInTimeZone(now, timeZone, 1)
+  const expiringUntil = startOfDateInTimeZone(now, timeZone, 30)
 
   const branches = await prisma.sucursal.findMany({
     where: { deletedAt: null, activo: true },
@@ -83,7 +124,7 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
     prisma.venta.aggregate({
       where: {
         ...salesWhere,
-        fechaEmision: { gte: today },
+        fechaEmision: { gte: today, lt: tomorrow },
         estado: { not: EstadoVenta.ANULADA },
       },
       _sum: { total: true },
@@ -91,7 +132,7 @@ export async function getDashboardOverview(filters: DashboardFilters, request: F
     prisma.venta.count({
       where: {
         ...salesWhere,
-        fechaEmision: { gte: today },
+        fechaEmision: { gte: today, lt: tomorrow },
         estado: { not: EstadoVenta.ANULADA },
       },
     }),
