@@ -32,8 +32,11 @@ export type CatalogProductInput = {
 }
 
 function normalizeCatalogProduct(input: CatalogProductInput): CatalogProductInput & { codigo: string } {
+  // Excel row numbering is preview metadata, never a Prisma catalog field.
+  const { row, ...catalogFields } = input as CatalogProductInput & { row?: number }
+  void row
   const normalized = {
-    ...input,
+    ...catalogFields,
     codigo: input.codigo?.trim().toUpperCase() ?? '',
     nombre: input.nombre.trim(),
     categoria: input.categoria.trim(),
