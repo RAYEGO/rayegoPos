@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   CodigoFormaPago,
   EstadoAperturaCaja,
@@ -1345,6 +1346,10 @@ export async function closeCashDrawer(
             id: true,
             diferenciaTotal: true,
             observaciones: true,
+            detalles: {
+              where: { deletedAt: null },
+              select: { formaPagoId: true, montoDeclarado: true },
+            },
           },
         })
       : null
@@ -1403,10 +1408,24 @@ export async function closeCashDrawer(
       },
     })
 
-    await transferCashDrawerFunds(tx, {
-      companyId, branchId, userId, operationId: closing.id, openingId: opening.id, direction: 'CIERRE',
-      paymentMethodId: cashMethodId, amount: data.countedAmount,
-    })
+    for (const detail of reconciliationToUse?.detalles ?? []) {
+      const amount = roundMoney(decimalToNumber(detail.montoDeclarado))
+      if (amount <= 0) continue
+
+      await transferCashDrawerFunds(tx, {
+        companyId,
+        branchId,
+        userId,
+        // Keep the existing close idempotency key for cash. Each additional
+        // payment method gets its own key so one close can create multiple
+        // fund movements without colliding on the unique key.
+        operationId: detail.formaPagoId === cashMethodId ? closing.id : randomUUID(),
+        openingId: opening.id,
+        direction: 'CIERRE',
+        paymentMethodId: detail.formaPagoId,
+        amount,
+      })
+    }
 
     return {
       success: true,
