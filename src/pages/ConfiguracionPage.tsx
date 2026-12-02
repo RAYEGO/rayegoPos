@@ -1968,13 +1968,19 @@ function ConfiguracionEmpresaPage() {
 
     const allowedTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'] as const
     if (!allowedTypes.includes(file.type as (typeof allowedTypes)[number])) {
-      toast.error('Formato de imagen no permitido. Use PNG, JPG, JPEG o WEBP.')
+      const format = file.type || 'desconocido'
+      toast.error('No se pudo subir el logo', {
+        description: `El archivo “${file.name}” tiene un formato no compatible (${format}). Usa una imagen PNG, JPG/JPEG o WEBP.`,
+      })
       return
     }
 
     const maxBytes = 2 * 1024 * 1024
     if (file.size > maxBytes) {
-      toast.error('El archivo excede el tamaño máximo permitido (2 MB).')
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(2)
+      toast.error('No se pudo subir el logo', {
+        description: `El archivo “${file.name}” pesa ${sizeMb} MB y supera el máximo de 2 MB. Reduce su tamaño o comprímelo e inténtalo de nuevo.`,
+      })
       return
     }
 
@@ -2168,7 +2174,7 @@ function ConfiguracionEmpresaPage() {
                             Logo corporativo
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            Se mostrará en comprobantes y pantallas administrativas.
+                            Se mostrará en comprobantes y pantallas administrativas. Formatos: PNG, JPG/JPEG o WEBP; máximo 2 MB.
                           </p>
                         </div>
                       </div>
