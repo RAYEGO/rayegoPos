@@ -2653,23 +2653,12 @@ export async function createEmpresaAdministrador(
       },
     })
 
-    await tx.usuarioSucursal.create({
-      data: {
-        usuarioId: usuario.id,
-        sucursalId,
-        rolId: rolAdmin.id,
-        activo: true,
-        createdById: userId,
-        updatedById: userId,
-      },
-    })
-
     await writeAuditTx(tx, request, {
       userId,
       action: AccionAuditoria.INSERT,
       table: 'empresa_administradores',
       recordId: usuario.id,
-      nextValue: { empresaId, rol: rolAdminCodigo, sucursalId },
+      nextValue: { empresaId, rol: rolAdminCodigo },
     })
 
     return { usuario, sucursalId }
