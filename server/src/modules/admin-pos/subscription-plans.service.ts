@@ -85,8 +85,7 @@ export async function updateSubscriptionPlan(planId: string, input: Partial<Plan
       prisma.usuario.count({ where: { empresaId: company.id, activo: true, deletedAt: null, archivedAt: null } }),
       prisma.caja.count({ where: { sucursal: { empresaId: company.id, deletedAt: null }, estado: 'ACTIVA', deletedAt: null } }),
     ])
-    const branchLimitExceededWithoutAddOn = branches > prospective.maxSucursales && Number(prospective.precioSucursalAdicional) <= 0
-    if (branchLimitExceededWithoutAddOn || users > prospective.maxUsuarios || registers > prospective.maxCajas) {
+    if (branches > prospective.maxSucursales || users > prospective.maxUsuarios || registers > prospective.maxCajas) {
       throw Object.assign(new Error(`No se pueden reducir los límites: ${company.razonSocial} ya usa ${branches} sucursales, ${users} usuarios y ${registers} cajas.`), { statusCode: 409 })
     }
   }
@@ -131,8 +130,7 @@ export async function assignCompanySubscription(empresaId: string, planId: strin
       prisma.usuario.count({ where: { empresaId, activo: true, deletedAt: null, archivedAt: null } }),
       prisma.caja.count({ where: { sucursal: { empresaId, deletedAt: null }, estado: 'ACTIVA', deletedAt: null } }),
     ])
-    const branchLimitExceededWithoutAddOn = sucursales > plan.maxSucursales && Number(plan.precioSucursalAdicional) <= 0
-    if (branchLimitExceededWithoutAddOn || usuarios > plan.maxUsuarios || cajas > plan.maxCajas) {
+    if (sucursales > plan.maxSucursales || usuarios > plan.maxUsuarios || cajas > plan.maxCajas) {
       throw Object.assign(new Error(`El uso actual (${sucursales} sucursales, ${usuarios} usuarios, ${cajas} cajas) supera los límites del plan seleccionado.`), { statusCode: 409 })
     }
   }

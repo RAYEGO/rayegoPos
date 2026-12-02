@@ -340,6 +340,7 @@ export type EmpresaSucursalListItem = {
   email: string | null
   activo: boolean
   esPrincipal: boolean
+  usuariosAsignados: number
 }
 
 export type EmpresaAdminListItem = {

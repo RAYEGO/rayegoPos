@@ -173,6 +173,16 @@ async function findUserByIdentifier(identifier: string): Promise<AuthenticatedUs
             tipoEmpresaId: true,
             esDemo: true,
             demoUsuarioActivoId: true,
+            sucursales: {
+              where: { deletedAt: null, activo: true },
+              select: {
+                id: true,
+                codigo: true,
+                nombre: true,
+                empresaId: true,
+                empresa: { select: { razonSocial: true } },
+              },
+            },
             tipoEmpresa: {
               select: {
                 id: true,
@@ -200,6 +210,16 @@ async function findUserByIdentifier(identifier: string): Promise<AuthenticatedUs
           select: {
             id: true,
             razonSocial: true,
+            sucursales: {
+              where: { deletedAt: null, activo: true },
+              select: {
+                id: true,
+                codigo: true,
+                nombre: true,
+                empresaId: true,
+                empresa: { select: { razonSocial: true } },
+              },
+            },
           },
         },
         ...baseInclude,
@@ -236,6 +256,10 @@ function hasPlatformAdminRole(user: NonNullable<AuthenticatedUser>): boolean {
 function resolveAvailableBranches(user: NonNullable<AuthenticatedUser>): AuthBranch[] {
   const userCompanyId = user.empresaId
   const companyIds = new Set<string>()
+  const globalRoles = resolveGlobalRoles(user).roles
+  const isCompanyAdministrator = globalRoles.some((role) =>
+    ['ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO', 'ADMIN_EMPRESA'].includes(role),
+  )
 
   const memberships = user.usuarioSucursales
     .filter((entry: any) => entry.sucursal.activo && entry.sucursal.deletedAt === null)
@@ -275,6 +299,19 @@ function resolveAvailableBranches(user: NonNullable<AuthenticatedUser>): AuthBra
 
   if (companyIds.size === 1 && !companyIds.has(userCompanyId)) {
     throw createHttpError(409, 'La empresa del usuario no es válida para sus sucursales.')
+  }
+
+  if (isCompanyAdministrator) {
+    return (user.empresa?.sucursales ?? [])
+      .filter((branch: any) => branch.empresaId === userCompanyId && branch.activo && branch.deletedAt == null)
+      .map((branch: any) => ({
+        id: branch.id,
+        code: branch.codigo,
+        name: branch.nombre,
+        companyId: branch.empresaId,
+        companyName: branch.empresa?.razonSocial ?? user.empresa?.razonSocial ?? 'Empresa',
+      }))
+      .sort((a: AuthBranch, b: AuthBranch) => a.name.localeCompare(b.name) || a.code.localeCompare(b.code))
   }
 
   if (uniqueMemberships.length > 0) {
