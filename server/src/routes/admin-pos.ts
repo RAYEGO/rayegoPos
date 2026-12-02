@@ -27,6 +27,7 @@ import {
   updateTipoEmpresa,
   updateTipoEmpresaModulos,
   updateEmpresaSucursal,
+  deleteEmpresaSucursal,
 } from '../modules/admin-pos/admin-pos.service.js'
 import { createXmlPeruCreditMovement, listXmlPeruCreditMovements } from '../modules/admin-pos/xmlperu-credits.service.js'
 import { assignCompanySubscription, createSubscriptionPlan, getCompanySubscription, listSubscriptionPlans, updateSubscriptionPlan } from '../modules/admin-pos/subscription-plans.service.js'
@@ -112,7 +113,7 @@ const createEmpresaSucursalSchema = z.object({
   telefono: z.string().trim().max(30).nullable().optional().or(z.literal('')),
   email: z.string().trim().max(150).nullable().optional().or(z.literal('')),
 })
-const updateEmpresaSucursalSchema = createEmpresaSucursalSchema.partial()
+const updateEmpresaSucursalSchema = createEmpresaSucursalSchema.partial().extend({ activo: z.boolean().optional() })
 
 const subscriptionPlanSchema = z.object({
   codigo: z.string().trim().min(2).max(40).regex(/^[A-Z0-9_-]+$/i),
@@ -432,6 +433,11 @@ export async function adminPosRoutes(app: FastifyInstance) {
       telefono: body.telefono === '' ? null : body.telefono,
       email: body.email === '' ? null : body.email,
     }, request)
+  })
+
+  app.delete('/empresas/:id/sucursales/:sucursalId', async (request) => {
+    const params = request.params as { id: string; sucursalId: string }
+    return deleteEmpresaSucursal(params.id, params.sucursalId, request)
   })
 
   app.get('/empresas/:id/administradores', async (request) => {

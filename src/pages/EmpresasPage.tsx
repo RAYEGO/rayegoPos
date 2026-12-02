@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
-import { Building2, Database, GitBranch, Globe2, Loader2, MoreHorizontal, Plus, RefreshCcw, Search, Server, ToggleLeft, X } from 'lucide-react'
+import { Building2, Database, GitBranch, Globe2, Loader2, MoreHorizontal, Plus, RefreshCcw, Search, Server, ToggleLeft, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -259,7 +259,6 @@ export function EmpresasPage() {
   const [adminTelefono, setAdminTelefono] = useState('')
   const [adminNumeroDocumento, setAdminNumeroDocumento] = useState('')
   const [adminActivo, setAdminActivo] = useState(true)
-  const [adminBranchId, setAdminBranchId] = useState<string>('')
 
   const [createBranchInline, setCreateBranchInline] = useState(false)
   const [newBranchCodigo, setNewBranchCodigo] = useState('PRINCIPAL')
@@ -417,9 +416,6 @@ export function EmpresasPage() {
       ])
       setAdmins(adm)
       setBranches(br)
-      if (br.length === 1) {
-        setAdminBranchId(br[0]?.id ?? '')
-      }
     } catch (err) {
       const msg = getApiErrorMessage(err)
       toast.error(msg)
@@ -458,6 +454,38 @@ export function EmpresasPage() {
     }
   }
 
+  const handleToggleBranchStatus = async (branch: EmpresaSucursalListItem) => {
+    if (!accessToken || !selectedId || !canManage) return
+    const nextActive = !branch.activo
+    const prompt = nextActive
+      ? `¿Activar la sucursal ${branch.nombre}?`
+      : `¿Desactivar la sucursal ${branch.nombre}? Los usuarios asignados no podrán operar allí hasta reactivarla.`
+    if (!window.confirm(prompt)) return
+    try {
+      await adminPosService.updateEmpresaSucursal(accessToken, selectedId, branch.id, { activo: nextActive })
+      toast.success(nextActive ? 'Sucursal activada.' : 'Sucursal desactivada.')
+      await Promise.all([loadAdminsAndBranches(selectedId), reload()])
+    } catch (err) {
+      toast.error(getApiErrorMessage(err))
+    }
+  }
+
+  const handleDeleteBranch = async (branch: EmpresaSucursalListItem) => {
+    if (!accessToken || !selectedId || !canManage) return
+    if (branch.usuariosAsignados > 0) {
+      toast.error('Primero quita los usuarios asignados a esta sucursal.')
+      return
+    }
+    if (!window.confirm(`¿Eliminar la sucursal ${branch.nombre}? Se conservará su historial y esta acción no se puede deshacer desde aquí.`)) return
+    try {
+      await adminPosService.deleteEmpresaSucursal(accessToken, selectedId, branch.id)
+      toast.success('Sucursal eliminada; el historial se conserva.')
+      await Promise.all([loadAdminsAndBranches(selectedId), reload()])
+    } catch (err) {
+      toast.error(getApiErrorMessage(err))
+    }
+  }
+
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return items
@@ -486,11 +514,6 @@ export function EmpresasPage() {
     setAdminNumeroDocumento('')
     setAdminActivo(true)
     setCreateBranchInline(branches.length === 0)
-    if (branches.length === 1) {
-      setAdminBranchId(branches[0]?.id ?? '')
-    } else {
-      setAdminBranchId('')
-    }
     setNewBranchCodigo('PRINCIPAL')
     setNewBranchNombre('Sucursal principal')
     setNewBranchDireccion('')
@@ -511,7 +534,6 @@ export function EmpresasPage() {
     setAdminNumeroDocumento('')
     setAdminActivo(admin.activo)
     setCreateBranchInline(false)
-    setAdminBranchId(admin.sucursalIds[0] ?? '')
   }
 
   const closeAdminDrawer = () => {
@@ -550,7 +572,7 @@ export function EmpresasPage() {
           telefono: telefono.trim() ? telefono.trim() : null,
           numeroDocumento: numeroDocumento.trim() ? numeroDocumento.trim() : null,
           activo: adminActivo,
-          sucursalId: createBranchInline ? null : adminBranchId || null,
+          sucursalId: null,
           sucursal: createBranchInline
             ? {
                 codigo: branchCodigo,
@@ -577,7 +599,6 @@ export function EmpresasPage() {
           telefono: telefono.trim() ? telefono.trim() : null,
           numeroDocumento: numeroDocumento.trim() ? numeroDocumento.trim() : null,
           activo: adminActivo,
-          sucursalId: adminBranchId || null,
         }
         await adminPosService.updateEmpresaAdministrador(accessToken, selectedId, adminSelectedId, payload)
         toast.success('Administrador actualizado.')
@@ -1259,7 +1280,18 @@ export function EmpresasPage() {
                               <p className="text-xs text-muted-foreground">{branch.codigo}{branch.esPrincipal ? ' · Principal' : ''}</p>
                             </div>
                           </div>
-                          <Badge variant={branch.activo ? 'success' : 'outline'}>{branch.activo ? 'Activa' : 'Inactiva'}</Badge>
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <Badge variant={branch.activo ? 'success' : 'outline'}>{branch.activo ? 'Activa' : 'Inactiva'}</Badge>
+                            <span className="text-xs text-muted-foreground">{branch.usuariosAsignados} usuario(s)</span>
+                            {canManage ? <>
+                              <Button type="button" size="sm" variant="outline" onClick={() => void handleToggleBranchStatus(branch)}>
+                                {branch.activo ? 'Desactivar' : 'Activar'}
+                              </Button>
+                              <Button type="button" size="sm" variant="outline" disabled={branch.usuariosAsignados > 0} title={branch.usuariosAsignados > 0 ? 'Quita primero los usuarios asignados' : 'Eliminar sucursal'} onClick={() => void handleDeleteBranch(branch)}>
+                                <Trash2 className="h-4 w-4" />Eliminar
+                              </Button>
+                            </> : null}
+                          </div>
                         </div>
                       ))}
                       {branches.length === 0 ? <p className="text-sm text-muted-foreground">Esta empresa aún no tiene sucursales.</p> : null}
@@ -1531,20 +1563,11 @@ export function EmpresasPage() {
                       ) : null}
                     </div>
                   ) : (
-                    <div className="space-y-1.5">
-                      <Label>Sucursal <span className="text-destructive">*</span></Label>
-                      <Select value={adminBranchId} onValueChange={setAdminBranchId}>
-                        <SelectTrigger>
-                          <SelectValue placeholder="Seleccionar" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {branches.map((b) => (
-                            <SelectItem key={b.id} value={b.id} disabled={!b.activo}>
-                              {b.codigo} — {b.nombre}{b.esPrincipal ? ' (Principal)' : ''}{!b.activo ? ' (Inactiva)' : ''}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
+                    <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
+                      <p className="text-sm font-medium">Acceso a todas las sucursales</p>
+                      <p className="text-xs text-muted-foreground">
+                        El administrador de empresa puede operar en todas las sucursales activas. No necesita una asignación individual.
+                      </p>
                     </div>
                   )}
                 </div>

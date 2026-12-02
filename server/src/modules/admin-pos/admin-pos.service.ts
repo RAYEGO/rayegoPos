@@ -189,6 +189,7 @@ export type EmpresaSucursalListItem = {
   email: string | null
   activo: boolean
   esPrincipal: boolean
+  usuariosAsignados: number
 }
 
 export type EmpresaAdminListItem = {
@@ -1973,7 +1974,39 @@ export async function listEmpresaSucursales(
     orderBy: [{ esPrincipal: 'desc' }, { activo: 'desc' }, { codigo: 'asc' }],
   })
 
-  return branches
+  const branchIds = branches.map((branch) => branch.id)
+  if (branchIds.length === 0) return []
+  const users = await prisma.usuario.findMany({
+    where: {
+      empresaId,
+      deletedAt: null,
+      OR: [
+        { sucursalId: { in: branchIds } },
+        { usuarioSucursales: { some: { sucursalId: { in: branchIds }, deletedAt: null } } },
+      ],
+    },
+    select: {
+      id: true,
+      sucursalId: true,
+      usuarioSucursales: {
+        where: { sucursalId: { in: branchIds }, deletedAt: null },
+        select: { sucursalId: true },
+      },
+    },
+  })
+  const usersByBranch = new Map<string, Set<string>>()
+  for (const branchId of branchIds) usersByBranch.set(branchId, new Set())
+  for (const user of users) {
+    if (user.sucursalId) usersByBranch.get(user.sucursalId)?.add(user.id)
+    for (const membership of user.usuarioSucursales) {
+      usersByBranch.get(membership.sucursalId)?.add(user.id)
+    }
+  }
+
+  return branches.map((branch) => ({
+    ...branch,
+    usuariosAsignados: usersByBranch.get(branch.id)?.size ?? 0,
+  }))
 }
 
 export async function createEmpresaSucursal(
@@ -2022,13 +2055,13 @@ export async function createEmpresaSucursal(
     })
     return created
   })
-  return created
+  return { ...created, usuariosAsignados: 0 }
 }
 
 export async function updateEmpresaSucursal(
   empresaId: string,
   sucursalId: string,
-  payload: { codigo?: string; nombre?: string; direccion?: string | null; telefono?: string | null; email?: string | null },
+  payload: { codigo?: string; nombre?: string; direccion?: string | null; telefono?: string | null; email?: string | null; activo?: boolean },
   request: FastifyRequest,
 ): Promise<EmpresaSucursalListItem> {
   await requirePlatformAdmin(request)
@@ -2036,6 +2069,17 @@ export async function updateEmpresaSucursal(
   const userId = await getPlatformUserId(request)
   const existing = await prisma.sucursal.findFirst({ where: { id: sucursalId, empresaId, deletedAt: null } })
   if (!existing) throw createHttpError(404, 'La sucursal no fue encontrada en esta empresa.')
+
+  if (payload.activo === false && existing.activo) {
+    const [otherActiveBranches, openApertures] = await Promise.all([
+      prisma.sucursal.count({ where: { empresaId, deletedAt: null, activo: true, id: { not: sucursalId } } }),
+      prisma.aperturaCaja.count({
+        where: { deletedAt: null, estado: 'ABIERTA', caja: { sucursalId, deletedAt: null } },
+      }),
+    ])
+    if (otherActiveBranches === 0) throw createHttpError(409, 'No puedes desactivar la única sucursal activa de la empresa.')
+    if (openApertures > 0) throw createHttpError(409, 'No puedes desactivar una sucursal con turnos de caja abiertos. Cierra primero sus turnos y cajas.')
+  }
 
   const next: Prisma.SucursalUncheckedUpdateInput = { updatedById: userId }
   if (payload.codigo !== undefined) {
@@ -2053,8 +2097,9 @@ export async function updateEmpresaSucursal(
   if (payload.direccion !== undefined) next.direccion = payload.direccion?.trim() || null
   if (payload.telefono !== undefined) next.telefono = payload.telefono?.trim() || null
   if (payload.email !== undefined) next.email = payload.email?.trim() || null
+  if (payload.activo !== undefined) next.activo = payload.activo
 
-  return prisma.$transaction(async (tx) => {
+  const updated = await prisma.$transaction(async (tx) => {
     const updated = await tx.sucursal.update({
       where: { id: sucursalId },
       data: next,
@@ -2070,6 +2115,77 @@ export async function updateEmpresaSucursal(
     })
     return updated
   })
+  const usuariosAsignados = await prisma.usuario.count({
+    where: {
+      empresaId,
+      deletedAt: null,
+      OR: [
+        { sucursalId },
+        { usuarioSucursales: { some: { sucursalId, deletedAt: null } } },
+      ],
+    },
+  })
+  return { ...updated, usuariosAsignados }
+}
+
+export async function deleteEmpresaSucursal(
+  empresaId: string,
+  sucursalId: string,
+  request: FastifyRequest,
+): Promise<{ id: string; deleted: true }> {
+  await requirePlatformAdmin(request)
+  await requirePermission(request, 'empresas.manage')
+  const userId = await getPlatformUserId(request)
+  const existing = await prisma.sucursal.findFirst({
+    where: { id: sucursalId, empresaId, deletedAt: null },
+  })
+  if (!existing) throw createHttpError(404, 'La sucursal no fue encontrada en esta empresa.')
+
+  const [users, otherActiveBranches, openApertures] = await Promise.all([
+    prisma.usuario.count({
+      where: {
+        empresaId,
+        deletedAt: null,
+        OR: [
+          { sucursalId },
+          { usuarioSucursales: { some: { sucursalId, deletedAt: null } } },
+        ],
+      },
+    }),
+    prisma.sucursal.count({ where: { empresaId, deletedAt: null, activo: true, id: { not: sucursalId } } }),
+    prisma.aperturaCaja.count({
+      where: { deletedAt: null, estado: 'ABIERTA', caja: { sucursalId, deletedAt: null } },
+    }),
+  ])
+  if (users > 0) throw createHttpError(409, `No se puede eliminar: ${users} usuario(s) tienen acceso asignado a esta sucursal.`)
+  if (otherActiveBranches === 0) throw createHttpError(409, 'No puedes eliminar la única sucursal activa de la empresa.')
+  if (openApertures > 0) throw createHttpError(409, 'No puedes eliminar una sucursal con turnos de caja abiertos. Cierra primero sus turnos y cajas.')
+
+  await prisma.$transaction(async (tx) => {
+    if (existing.esPrincipal) {
+      await tx.sucursal.updateMany({ where: { empresaId, deletedAt: null, esPrincipal: true }, data: { esPrincipal: false, updatedById: userId } })
+      const nextPrincipal = await tx.sucursal.findFirst({
+        where: { empresaId, id: { not: sucursalId }, deletedAt: null, activo: true },
+        orderBy: [{ createdAt: 'asc' }, { codigo: 'asc' }],
+        select: { id: true },
+      })
+      if (nextPrincipal) await tx.sucursal.update({ where: { id: nextPrincipal.id }, data: { esPrincipal: true, updatedById: userId } })
+    }
+    const deleted = await tx.sucursal.update({
+      where: { id: sucursalId },
+      data: { activo: false, deletedAt: new Date(), updatedById: userId },
+      select: { id: true },
+    })
+    await writeAuditTx(tx, request, {
+      userId,
+      action: AccionAuditoria.DELETE,
+      table: 'sucursales',
+      recordId: deleted.id,
+      previousValue: existing,
+      nextValue: { deletedAt: new Date(), retainedForHistory: true },
+    })
+  })
+  return { id: sucursalId, deleted: true }
 }
 
 export async function listEmpresaAdministradores(
@@ -2121,6 +2237,12 @@ export async function listEmpresaAdministradores(
     orderBy: [{ activo: 'desc' }, { apellidos: 'asc' }, { nombres: 'asc' }],
   })
 
+  const activeBranchIds = await prisma.sucursal.findMany({
+    where: { empresaId, deletedAt: null, activo: true },
+    select: { id: true },
+  })
+  const allCompanyBranchIds = activeBranchIds.map((branch) => branch.id)
+
   return admins.map((admin) => ({
     id: admin.id,
     username: admin.username,
@@ -2130,7 +2252,7 @@ export async function listEmpresaAdministradores(
     telefono: admin.telefono,
     activo: admin.activo,
     demoAccesoActivo: empresa.esDemo && empresa.demoUsuarioActivoId === admin.id,
-    sucursalIds: admin.usuarioSucursales.map((entry) => entry.sucursalId),
+    sucursalIds: allCompanyBranchIds,
   }))
 }
 
@@ -2336,7 +2458,7 @@ export async function createEmpresaAdministrador(
 
   const branches = await prisma.sucursal.findMany({
     where: { empresaId, deletedAt: null },
-    select: { id: true, activo: true },
+    select: { id: true, activo: true, esPrincipal: true },
   })
 
   const onboardingBranchPayload = payload.sucursal ?? null
@@ -2350,10 +2472,10 @@ export async function createEmpresaAdministrador(
       )
     }
   } else {
-    if (!requestedBranchId) {
-      throw createHttpError(400, 'Selecciona una sucursal para el administrador.')
-    }
-    const selected = branches.find((b) => b.id === requestedBranchId)
+    const selected = requestedBranchId
+      ? branches.find((b) => b.id === requestedBranchId)
+      : branches.find((branch) => branch.activo && branch.esPrincipal) ?? branches.find((branch) => branch.activo)
+    if (!selected) throw createHttpError(409, 'La empresa no tiene sucursales activas. Activa una para crear el administrador.')
     if (!selected) {
       throw createHttpError(400, 'La sucursal seleccionada no es válida para esta empresa.')
     }
@@ -2415,7 +2537,11 @@ export async function createEmpresaAdministrador(
       })
       sucursalId = branch.id
     } else {
-      sucursalId = requestedBranchId as string
+      const defaultBranch = requestedBranchId
+        ? branches.find((branch) => branch.id === requestedBranchId)
+        : branches.find((branch) => branch.activo && branch.esPrincipal) ?? branches.find((branch) => branch.activo)
+      if (!defaultBranch) throw createHttpError(409, 'La empresa no tiene sucursales activas.')
+      sucursalId = defaultBranch.id
     }
 
     const usuario = await tx.usuario.create({
@@ -2486,7 +2612,9 @@ export async function createEmpresaAdministrador(
     telefono: created.usuario.telefono,
     activo: created.usuario.activo,
     demoAccesoActivo: false,
-    sucursalIds: [created.sucursalId],
+    sucursalIds: branches.length > 0
+      ? branches.filter((branch) => branch.activo).map((branch) => branch.id)
+      : [created.sucursalId],
   }
 }
 
@@ -2562,15 +2690,7 @@ export async function updateEmpresaAdministrador(
       ? { passwordHash: await hash(payload.password.trim(), SALT_ROUNDS) }
       : {}
 
-  const requestedBranchId = payload.sucursalId ?? null
-  if (requestedBranchId) {
-    const branch = await prisma.sucursal.findFirst({
-      where: { id: requestedBranchId, empresaId, deletedAt: null },
-      select: { id: true, activo: true },
-    })
-    if (!branch) throw createHttpError(400, 'La sucursal seleccionada no es válida para esta empresa.')
-    if (!branch.activo) throw createHttpError(400, 'No puedes asignar una sucursal inactiva. Actívala primero.')
-  }
+  // Company admins inherit access to every active branch. Ignore legacy branch selections.
 
   await prisma.$transaction(async (tx) => {
     await tx.usuario.update({
@@ -2583,45 +2703,10 @@ export async function updateEmpresaAdministrador(
         telefono: typeof payload.telefono === 'string' ? payload.telefono.trim() || null : undefined,
         email: nextEmail,
         activo: typeof payload.activo === 'boolean' ? payload.activo : undefined,
-        ...(requestedBranchId ? { sucursalId: requestedBranchId } : {}),
         updatedById: userId,
         ...passwordUpdate,
       },
     })
-
-    if (requestedBranchId) {
-      await tx.usuarioSucursal.updateMany({
-        where: {
-          usuarioId: adminUserId,
-          rolId: existing.usuariosRoles[0].rolId,
-          sucursalId: { not: requestedBranchId },
-          deletedAt: null,
-        },
-        data: { activo: false, deletedAt: new Date(), updatedById: userId },
-      })
-      await tx.usuarioSucursal.upsert({
-        where: {
-          usuarioId_sucursalId: {
-            usuarioId: adminUserId,
-            sucursalId: requestedBranchId,
-          },
-        },
-        create: {
-          usuarioId: adminUserId,
-          sucursalId: requestedBranchId,
-          rolId: existing.usuariosRoles[0].rolId,
-          activo: true,
-          createdById: userId,
-          updatedById: userId,
-        },
-        update: {
-          rolId: existing.usuariosRoles[0].rolId,
-          activo: true,
-          updatedById: userId,
-          deletedAt: null,
-        },
-      })
-    }
 
     await writeAuditTx(tx, request, {
       userId,
@@ -2635,7 +2720,7 @@ export async function updateEmpresaAdministrador(
       },
       nextValue: {
         empresaId,
-        sucursalId: requestedBranchId ?? existing.usuarioSucursales[0]?.sucursalId ?? null,
+        sucursalIds: existing.usuarioSucursales.map((entry) => entry.sucursalId),
         activo: typeof payload.activo === 'boolean' ? payload.activo : existing.activo,
         email: nextEmail === undefined ? existing.email : nextEmail,
       },
@@ -2659,6 +2744,11 @@ export async function updateEmpresaAdministrador(
     },
   })
 
+  const activeCompanyBranches = await prisma.sucursal.findMany({
+    where: { empresaId, deletedAt: null, activo: true },
+    select: { id: true },
+  })
+
   return {
     id: updated.id,
     username: updated.username,
@@ -2668,7 +2758,7 @@ export async function updateEmpresaAdministrador(
     telefono: updated.telefono,
     activo: updated.activo,
     demoAccesoActivo: false,
-    sucursalIds: updated.usuarioSucursales.map((entry) => entry.sucursalId),
+    sucursalIds: activeCompanyBranches.map((branch) => branch.id),
   }
 }
 

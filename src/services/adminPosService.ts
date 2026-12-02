@@ -484,10 +484,16 @@ export const adminPosService = {
     accessToken: string,
     empresaId: string,
     sucursalId: string,
-    payload: { codigo?: string; nombre?: string; direccion?: string | null; telefono?: string | null; email?: string | null },
+    payload: { codigo?: string; nombre?: string; direccion?: string | null; telefono?: string | null; email?: string | null; activo?: boolean },
   ): Promise<EmpresaSucursalListItem> {
     return apiRequest<EmpresaSucursalListItem>(`/api/admin-pos/empresas/${empresaId}/sucursales/${sucursalId}`, {
       method: 'PUT', accessToken, body: payload,
+    })
+  },
+
+  async deleteEmpresaSucursal(accessToken: string, empresaId: string, sucursalId: string): Promise<{ id: string; deleted: true }> {
+    return apiRequest<{ id: string; deleted: true }>(`/api/admin-pos/empresas/${empresaId}/sucursales/${sucursalId}`, {
+      method: 'DELETE', accessToken,
     })
   },
 
