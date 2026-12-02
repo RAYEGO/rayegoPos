@@ -75,7 +75,7 @@ export function LandingPage() {
           className="fixed bottom-5 right-5 z-50 inline-flex min-h-12 items-center gap-2 rounded-full border border-emerald-700 bg-emerald-700 px-5 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
         >
           <MessageCircle aria-hidden className="h-5 w-5" />
-          WhatsApp
+          Contactar por WhatsApp
         </a>
       ) : null}
       <section className="relative isolate overflow-hidden rounded-3xl border bg-card shadow-softSm">
