@@ -11,6 +11,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useHandleUnauthorized } from '@/hooks/useHandleUnauthorized'
 import { ApiError } from '@/services/apiClient'
 import { reportWorkspaceService } from '@/services/reportWorkspaceService'
+import { companyService } from '@/services/companyService'
 import { toast } from 'sonner'
 import type { ReportFilterOptions, ReportFormat, ReportRow, ReportSection, ReportValue, ReportWorkspaceFilters, WorkspaceReport } from '@shared/reportWorkspace'
 
@@ -196,11 +197,14 @@ export function ReportsWorkspace() {
         ? options?.turns.find((entry) => entry.id === applied.turnId)
         : undefined
       const { createReportPdf } = await import('@/utils/reportPdf')
-      const pdf = createReportPdf(reportForPdf, {
+      const companyProfile = await companyService.getProfile(token).catch(() => null)
+      const pdf = await createReportPdf(reportForPdf, {
         from: applied.from ?? firstPage.period.from,
         to: applied.to ?? firstPage.period.to,
         branch: branchName,
         user: userName,
+        companyName: companyProfile?.company.nombreComercial || companyProfile?.company.razonSocial || session?.user.companyName,
+        logoUrl: companyProfile?.company.logoUrl,
         turn: turnName ? `${turnName.cashRegister} · ${turnName.userName} · ${display(turnName.startedAt, 'date')}` : undefined,
       })
       const slug = current.title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'reporte'

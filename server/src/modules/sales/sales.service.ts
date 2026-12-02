@@ -2111,6 +2111,8 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
               numeroDocumento: true,
               direccion: true,
               telefono: true,
+              email: true,
+              logoUrl: true,
             },
           },
         },
@@ -2219,6 +2221,8 @@ export async function getSaleReceipt(saleId: string, request: FastifyRequest) {
       ruc: sale.sucursal.empresa.numeroDocumento,
       direccion: sale.sucursal.empresa.direccion,
       telefono: sale.sucursal.empresa.telefono,
+      email: sale.sucursal.empresa.email,
+      logoUrl: sale.sucursal.empresa.logoUrl,
     },
     branch: {
       id: sale.sucursal.id,

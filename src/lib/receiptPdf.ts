@@ -131,12 +131,16 @@ export async function createReceiptPdf(receipt: SaleReceiptResponse) {
     y += 4
   }
 
+  const headerTop = y
+  const logoLeft = marginX
+  const companyTextLeft = receipt.company.logoUrl ? marginX + 22 : marginX
+  const companyTextWidth = rightX - companyTextLeft
   if (receipt.company.logoUrl) {
     try {
       const logoImg = await logoToCompatiblePdfImage(receipt.company.logoUrl, 6000)
       if (logoImg) {
-        const maxLogoW = 60
-        const maxLogoH = 12
+        const maxLogoW = 18
+        const maxLogoH = 18
         const dims =
           typeof (doc as any).getImageProperties === 'function'
             ? ((doc as any).getImageProperties(logoImg.dataUrl) as { width: number; height: number })
@@ -148,23 +152,30 @@ export async function createReceiptPdf(receipt: SaleReceiptResponse) {
         const ratio = Math.min(1, rW, rH)
         w = Math.max(1, w * ratio)
         h = Math.max(1, h * ratio)
-        const x = 40 - w / 2
-        doc.addImage(logoImg.dataUrl, logoImg.format, x, y, w, h, undefined, 'FAST')
-        y += h + 1
+        doc.addImage(logoImg.dataUrl, logoImg.format, logoLeft, headerTop, w, h, undefined, 'FAST')
       }
     } catch {
       /* ignore: render sin logo */
     }
   }
 
-  addLine(receipt.company.nombreComercial ?? receipt.company.razonSocial, {
-    bold: true,
-    size: 12,
-    align: 'center',
-  })
-  addLine(`RUC: ${receipt.company.ruc}`, { align: 'center' })
-  if (receipt.company.direccion) addLine(receipt.company.direccion, { align: 'center' })
-  if (receipt.company.telefono) addLine(receipt.company.telefono, { align: 'center' })
+  let headerTextY = headerTop + 3.5
+  const addCompanyHeaderLine = (text: string, size = 8.5, bold = false) => {
+    doc.setFont('helvetica', bold ? 'bold' : 'normal')
+    doc.setFontSize(size)
+    const lines = doc.splitTextToSize(text, companyTextWidth) as string[]
+    for (const line of lines) {
+      doc.text(line, companyTextLeft, headerTextY)
+      headerTextY += size * 0.45 + 0.9
+    }
+  }
+  addCompanyHeaderLine(receipt.company.nombreComercial ?? receipt.company.razonSocial, 10, true)
+  addCompanyHeaderLine(`RUC: ${receipt.company.ruc}`)
+  if (receipt.company.direccion) addCompanyHeaderLine(receipt.company.direccion, 8)
+  if (receipt.company.telefono) addCompanyHeaderLine(`Tel.: ${receipt.company.telefono}`)
+  if (receipt.company.email) addCompanyHeaderLine(receipt.company.email, 8)
+  y = Math.max(headerTop + 18, headerTextY + 1)
+
   addLine(receipt.branch.nombre, { bold: true, align: 'center' })
   if (receipt.branch.direccion) addLine(receipt.branch.direccion, { align: 'center' })
 

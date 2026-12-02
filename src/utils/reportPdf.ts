@@ -7,6 +7,35 @@ export type ReportPdfContext = {
   branch: string
   user?: string
   turn?: string
+  companyName?: string
+  logoUrl?: string | null
+}
+
+async function logoAsPngDataUrl(logoUrl?: string | null): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  if (!logoUrl) return null
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image()
+      element.crossOrigin = 'anonymous'
+      element.onload = () => resolve(element)
+      element.onerror = () => reject(new Error('No se pudo cargar el logo'))
+      element.src = logoUrl
+    })
+    const maxWidth = 240
+    const maxHeight = 96
+    const ratio = Math.min(1, maxWidth / image.naturalWidth, maxHeight / image.naturalHeight)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio))
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio))
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    context.fillStyle = '#ffffff'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    return { dataUrl: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height }
+  } catch {
+    return null
+  }
 }
 
 function dayLabel(value: string) {
@@ -27,7 +56,7 @@ function formatValue(value: string | number | null, format?: string): string {
   return String(value).replace(/_/g, ' ')
 }
 
-export function createReportPdf(report: WorkspaceReport, context: ReportPdfContext) {
+export async function createReportPdf(report: WorkspaceReport, context: ReportPdfContext) {
   const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
   const pageWidth = pdf.internal.pageSize.getWidth()
   const pageHeight = pdf.internal.pageSize.getHeight()
@@ -55,11 +84,22 @@ export function createReportPdf(report: WorkspaceReport, context: ReportPdfConte
     return widths
   }
 
+  const logo = await logoAsPngDataUrl(context.logoUrl)
+  if (logo) {
+    try {
+      const logoScale = Math.min(24 / logo.width, 12 / logo.height)
+      const logoWidth = logo.width * logoScale
+      const logoHeight = logo.height * logoScale
+      pdf.addImage(logo.dataUrl, 'PNG', margin, y + (12 - logoHeight) / 2, logoWidth, logoHeight, undefined, 'FAST')
+    } catch {
+      // El PDF se genera con el nombre de la empresa aunque el logo no sea compatible.
+    }
+  }
   pdf.setFont('helvetica', 'bold')
-  pdf.setFontSize(17)
+  pdf.setFontSize(15)
   pdf.setTextColor(26, 75, 110)
-  pdf.text('Rayego POS', margin, y + 6)
-  y += 11
+  pdf.text(context.companyName || 'Rayego POS', margin + (logo ? 29 : 0), y + 7, { maxWidth: tableWidth - (logo ? 29 : 0) })
+  y += 15
   pdf.setFontSize(13)
   pdf.setTextColor(30, 41, 51)
   pdf.text(report.title || 'Reporte', margin, y + 5)
