@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { createSafeContext } from '@/lib/safe-context'
 import { useAuth } from '@/hooks/useAuth'
 import { authService } from '@/services/authService'
@@ -75,6 +76,8 @@ export { useInactivityContext }
 
 export function InactivityProvider({ children }: { children: React.ReactNode }) {
   const { session, isAuthenticated, logout, syncSessionFromStorage } = useAuth()
+  const location = useLocation()
+  const isProtectedArea = location.pathname.startsWith('/app') || location.pathname.startsWith('/print/')
 
   const [settings, setSettings] = useState<SecurityTimeoutSettings>(() =>
     readSecurityTimeouts(),
@@ -552,17 +555,18 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
   useEffect(() => {
     clearTickInterval()
-    if (!isAuthenticated) {
+    if (!isAuthenticated || !isProtectedArea) {
       setStatus('active')
+      statusRef.current = 'active'
       setWarningReason(null)
       warningReasonRef.current = null
       setWarningCountdownSeconds(0)
       const now = Date.now()
-      const candidateDeadline = now + settings.idleTimeoutMs
-      if (candidateDeadline > idleDeadlineRef.current) {
-        idleDeadlineRef.current = candidateDeadline
-      }
-      setIdleTimeLeftMs(Math.max(0, idleDeadlineRef.current - now))
+      idleDeadlineRef.current = now + settings.idleTimeoutMs
+      lastReportAtRef.current = now
+      lastSharedActivityRef.current = now
+      setLastActivityAt(now)
+      setIdleTimeLeftMs(settings.idleTimeoutMs)
       lastAbsoluteWarningShownAtRef.current = 0
       return
     }
@@ -717,6 +721,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     applySharedActivity,
     closeWarningAndReset,
     isAuthenticated,
+    isProtectedArea,
     markExpired,
     settings.accessTokenExpiryBufferMs,
     settings.idleTimeoutMs,
@@ -730,7 +735,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
   }, [reportActivity])
 
   useEffect(() => {
-    if (!isAuthenticated) return
+    if (!isAuthenticated || !isProtectedArea) return
 
     const isTargetInsideSessionWarningModal = (target: EventTarget | null): boolean => {
       const el = target instanceof Element ? target : target instanceof Node ? (target as Element | null) : null
@@ -773,7 +778,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       window.removeEventListener('storage', onSharedActivity)
       document.removeEventListener('visibilitychange', visibilityHandler)
     }
-  }, [applySharedActivity, isAuthenticated])
+  }, [applySharedActivity, isAuthenticated, isProtectedArea])
 
   const value = useMemo<InactivityContextValue>(
     () => ({

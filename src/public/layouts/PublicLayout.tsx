@@ -3,6 +3,7 @@ import { Link, Outlet } from 'react-router-dom'
 import { Moon, Sun } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { paths } from '@/routes/paths'
+import { useAuth } from '@/hooks/useAuth'
 
 const PUBLIC_THEME_KEY = 'rayego-pos.public-theme'
 
@@ -12,6 +13,9 @@ function readPublicTheme(): 'light' | 'dark' {
 
 export function PublicLayout() {
   const [theme, setTheme] = useState<'light' | 'dark'>(readPublicTheme)
+  const { session, isBootstrapping } = useAuth()
+  const sessionActionLabel = !isBootstrapping && session ? 'Volver al sistema' : 'Iniciar sesión'
+  const sessionActionPath = !isBootstrapping && session ? paths.dashboard : paths.login
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark')
@@ -49,7 +53,7 @@ export function PublicLayout() {
               {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
             <Button asChild variant="ghost">
-              <Link to={paths.login}>Iniciar sesión</Link>
+              <Link to={sessionActionPath}>{sessionActionLabel}</Link>
             </Button>
           </div>
         </div>
