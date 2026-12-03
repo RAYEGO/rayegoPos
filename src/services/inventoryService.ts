@@ -7,6 +7,8 @@ import type {
   InventoryMovementsFilters,
   InventoryMovementsResponse,
   TransferInventoryLotPayload,
+  RetireExpiredLotPayload,
+  ResolveExpiredLotPayload,
 } from '@/types/inventory'
 
 type InventoryDashboardFilters = {
@@ -82,5 +84,13 @@ export const inventoryService = {
         body: payload,
       },
     )
+  },
+
+  retireExpiredLot(accessToken: string, payload: RetireExpiredLotPayload) {
+    return apiRequest<{ item: { id: string; status: 'RETIRADO'; quantity: number } }>('/api/inventory/lots/expired/retire', { method: 'POST', accessToken, body: payload })
+  },
+
+  resolveExpiredLot(accessToken: string, payload: ResolveExpiredLotPayload) {
+    return apiRequest<{ item: { id: string; status: 'DEVUELTO' | 'DESTRUIDO'; quantity: number; proof: string | null } }>('/api/inventory/lots/expired/resolve', { method: 'POST', accessToken, body: payload })
   },
 }

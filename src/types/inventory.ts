@@ -52,6 +52,7 @@ export type InventoryDashboardResponse = {
     status: InventoryLotStatus
     observations: string | null
     expiresSoon: boolean
+    expiredHandling: Array<{ id: string; quantity: number; status: 'RETIRADO' | 'DEVUELTO' | 'DESTRUIDO'; reason: string; proof: string | null; retiredAt: string; resolvedAt: string | null }>
   }>
   movements: Array<{
     id: string
@@ -91,6 +92,7 @@ export type InventoryDashboardResponse = {
     status: InventoryLotStatus
     observations: string | null
     expiresSoon: boolean
+    expiredHandling: InventoryDashboardResponse['lots'][number]['expiredHandling']
     alertType: 'BLOQUEADO' | 'VENCIDO' | 'SIN_STOCK' | 'POR_VENCER'
   }>
   fifoCandidates: InventoryDashboardResponse['lots']
@@ -175,3 +177,6 @@ export type TransferInventoryLotPayload = {
   destinationWarehouse?: string
   observaciones?: string
 }
+
+export type RetireExpiredLotPayload = { lotId: string; quantity: number; reason: string }
+export type ResolveExpiredLotPayload = { managementId: string; disposition: 'DEVUELTO' | 'DESTRUIDO'; constancia?: string }
