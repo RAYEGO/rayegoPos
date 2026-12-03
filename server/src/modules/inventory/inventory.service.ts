@@ -57,6 +57,9 @@ type TransferInventoryLotPayload = {
   observaciones?: string
 }
 
+type RetireExpiredLotPayload = { lotId: string; quantity: number; reason: string }
+type ResolveExpiredLotPayload = { managementId: string; disposition: 'DEVUELTO' | 'DESTRUIDO'; constancia?: string }
+
 type InventoryTransaction = Prisma.TransactionClient
 type PrismaQueryable = typeof prisma | InventoryTransaction
 
@@ -551,6 +554,10 @@ export async function getInventoryDashboard(
               razonSocial: true,
             },
           },
+          gestionesVencimiento: {
+            orderBy: { retiradoAt: 'desc' },
+            take: 10,
+          },
         },
         orderBy: [{ fechaVencimiento: 'asc' }, { createdAt: 'asc' }],
       }),
@@ -622,6 +629,15 @@ export async function getInventoryDashboard(
         blockedUnits: decimalToNumber(lot.stockBloqueado),
       }),
       observations: lot.observaciones,
+      expiredHandling: lot.gestionesVencimiento.map((handling) => ({
+        id: handling.id,
+        quantity: handling.cantidad,
+        status: handling.estado,
+        reason: handling.motivoRetiro,
+        proof: handling.constancia,
+        retiredAt: handling.retiradoAt.toISOString(),
+        resolvedAt: handling.resueltoAt?.toISOString() ?? null,
+      })),
       expiresSoon: decimalToNumber(lot.stockDisponible) > 0 && isExpiringSoon(lot.fechaVencimiento),
     }
   })
@@ -801,6 +817,56 @@ export async function getInventoryDashboard(
       ).map(([, warehouse]) => warehouse),
     },
   }
+}
+
+export async function retireExpiredLot(payload: RetireExpiredLotPayload, request: FastifyRequest) {
+  await requirePermission(request, 'inventario.manage')
+  const { userId, branchId, companyId, roles } = await requireBranchAuthContext(request)
+  const reasonText = payload.reason.trim()
+  if (reasonText.length < 3 || reasonText.length > 255) throw createHttpError(400, 'Indica un motivo de retiro (3 a 255 caracteres).')
+  if (!Number.isInteger(payload.quantity) || payload.quantity <= 0) throw createHttpError(400, 'La cantidad debe ser mayor a cero.')
+
+  return prisma.$transaction(async (tx) => {
+    const lot = await getLotForOperation(tx, payload.lotId, true)
+    if (lot.sucursal.empresaId !== companyId || (!canViewCompanyInventory(roles) && lot.sucursalId !== branchId)) {
+      throw createHttpError(403, 'No tienes permiso para gestionar lotes de otra sucursal.')
+    }
+    if (formatDate(lot.fechaVencimiento)! >= getDateKeyInTimeZone(new Date())) throw createHttpError(400, 'Solo se pueden retirar lotes vencidos.')
+    const available = decimalToNumber(lot.stockDisponible)
+    const blocked = decimalToNumber(lot.stockBloqueado)
+    if (payload.quantity > available) throw createHttpError(400, 'La cantidad supera el stock disponible. Retira únicamente unidades disponibles; las reservadas requieren revisión.')
+
+    const nextAvailable = available - payload.quantity
+    await tx.lote.update({ where: { id: lot.id }, data: { stockDisponible: nextAvailable, stockBloqueado: blocked + payload.quantity, estado: resolveLotStatus({ expiryDate: lot.fechaVencimiento, availableUnits: nextAvailable, reservedUnits: decimalToNumber(lot.stockReservado), blockedUnits: blocked + payload.quantity }), updatedById: userId } })
+    const handling = await tx.gestionLoteVencido.create({ data: { loteId: lot.id, cantidad: payload.quantity, motivoRetiro: reasonText, retiradoPorId: userId } })
+    const reason = await ensureMovementReason(tx, userId, { code: 'RETIRO_LOTE_VENCIDO', name: 'Retiro de lote vencido', description: 'Retiro de unidades vencidas del stock disponible a stock bloqueado.', type: TipoMovimientoInventario.AJUSTE })
+    await tx.movimientoInventario.create({ data: { sucursalId: lot.sucursalId, productoId: lot.productoId, loteId: lot.id, motivoId: reason.id, tipo: TipoMovimientoInventario.AJUSTE, origen: OrigenMovimientoInventario.REGULARIZACION, cantidad: -payload.quantity, costoUnitario: lot.costoUnitario, stockResultante: nextAvailable, referencia: `Retiro vencido ${lot.numeroLote}`, observaciones: reasonText, createdById: userId, updatedById: userId } })
+    return { item: { id: handling.id, status: handling.estado, quantity: handling.cantidad } }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
+}
+
+export async function resolveExpiredLot(payload: ResolveExpiredLotPayload, request: FastifyRequest) {
+  await requirePermission(request, 'inventario.manage')
+  const { userId, branchId, companyId, roles } = await requireBranchAuthContext(request)
+  const proof = payload.constancia?.trim() || null
+  if (proof && proof.length > 255) throw createHttpError(400, 'La constancia no puede superar 255 caracteres.')
+
+  return prisma.$transaction(async (tx) => {
+    const handling = await tx.gestionLoteVencido.findUnique({ where: { id: payload.managementId }, include: { lote: { select: { id: true } } } })
+    if (!handling) throw createHttpError(404, 'No se encontró el retiro del lote vencido.')
+    const lot = await getLotForOperation(tx, handling.loteId, true)
+    if (lot.sucursal.empresaId !== companyId || (!canViewCompanyInventory(roles) && lot.sucursalId !== branchId)) throw createHttpError(403, 'No tienes permiso para gestionar lotes de otra sucursal.')
+    if (handling.estado !== 'RETIRADO') throw createHttpError(409, 'Este retiro ya fue resuelto.')
+    const blocked = decimalToNumber(lot.stockBloqueado)
+    if (blocked < handling.cantidad) throw createHttpError(409, 'El stock bloqueado cambió y ya no alcanza para cerrar este retiro.')
+    const changed = await tx.gestionLoteVencido.updateMany({ where: { id: handling.id, estado: 'RETIRADO' }, data: { estado: payload.disposition, constancia: proof, resueltoAt: new Date(), resueltoPorId: userId } })
+    if (changed.count !== 1) throw createHttpError(409, 'Este retiro ya fue resuelto por otro usuario.')
+    const nextBlocked = blocked - handling.cantidad
+    await tx.lote.update({ where: { id: lot.id }, data: { stockBloqueado: nextBlocked, estado: resolveLotStatus({ expiryDate: lot.fechaVencimiento, availableUnits: decimalToNumber(lot.stockDisponible), reservedUnits: decimalToNumber(lot.stockReservado), blockedUnits: nextBlocked }), updatedById: userId } })
+    const reason = await ensureMovementReason(tx, userId, { code: payload.disposition === 'DEVUELTO' ? 'DEVOLUCION_LOTE_VENCIDO' : 'DESTRUCCION_LOTE_VENCIDO', name: payload.disposition === 'DEVUELTO' ? 'Devolución de lote vencido' : 'Destrucción de lote vencido', description: 'Salida definitiva de unidades previamente retiradas por vencimiento.', type: TipoMovimientoInventario.SALIDA })
+    await tx.movimientoInventario.create({ data: { sucursalId: lot.sucursalId, productoId: lot.productoId, loteId: lot.id, motivoId: reason.id, tipo: TipoMovimientoInventario.SALIDA, origen: OrigenMovimientoInventario.REGULARIZACION, cantidad: -handling.cantidad, costoUnitario: lot.costoUnitario, stockResultante: decimalToNumber(lot.stockDisponible), referencia: `${payload.disposition === 'DEVUELTO' ? 'Devuelto' : 'Destruido'} lote ${lot.numeroLote}`, observaciones: proof ?? `Retiro vencido ${handling.id}`, createdById: userId, updatedById: userId } })
+    return { item: { id: handling.id, status: payload.disposition, quantity: handling.cantidad, proof } }
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
 export async function createInventoryLot(

@@ -388,6 +388,8 @@ model Usuario {
   laboratoriosCreados                         Laboratorio[]                   @relation("LaboratorioCreatedBy")
   laboratoriosActualizados                    Laboratorio[]                   @relation("LaboratorioUpdatedBy")
   lotesCreados                                Lote[]                          @relation("LoteCreatedBy")
+  lotesVencidosRetirados                      GestionLoteVencido[]             @relation("LoteVencidoRetiradoPor")
+  lotesVencidosResueltos                      GestionLoteVencido[]             @relation("LoteVencidoResueltoPor")
   lotesActualizados                           Lote[]                          @relation("LoteUpdatedBy")
   motivosMovimientoCreados                    MotivoMovimientoInventario[]    @relation("MotivoMovimientoInventarioCreatedBy")
   motivosMovimientoActualizados               MotivoMovimientoInventario[]    @relation("MotivoMovimientoInventarioUpdatedBy")
@@ -976,6 +978,7 @@ model Lote {
   sucursal                       Sucursal                        @relation(fields: [sucursalId], references: [id])
   updatedBy                      Usuario?                        @relation("LoteUpdatedBy", fields: [updatedById], references: [id])
   movimientosInventario          MovimientoInventario[]
+  gestionesVencimiento           GestionLoteVencido[]
   itemsOrdenServicio             OrdenItemServicio[]
 
   @@unique([sucursalId, productoId, numeroLote])
@@ -985,6 +988,29 @@ model Lote {
   @@index([stockDisponible])
   @@index([deletedAt])
   @@map("lotes")
+}
+
+/// Trazabilidad de retiro y disposición de existencias vencidas por lote.
+model GestionLoteVencido {
+  id              String                    @id @default(uuid()) @db.Uuid
+  loteId          String                    @map("lote_id") @db.Uuid
+  cantidad        Int
+  estado          EstadoGestionLoteVencido  @default(RETIRADO)
+  motivoRetiro    String                    @map("motivo_retiro") @db.VarChar(255)
+  constancia      String?                   @db.VarChar(255)
+  retiradoAt      DateTime                  @default(now()) @map("retirado_at")
+  resueltoAt      DateTime?                 @map("resuelto_at")
+  retiradoPorId   String                    @map("retirado_por_id") @db.Uuid
+  resueltoPorId   String?                   @map("resuelto_por_id") @db.Uuid
+  createdAt       DateTime                  @default(now()) @map("created_at")
+  updatedAt       DateTime                  @updatedAt @map("updated_at")
+  lote            Lote                      @relation(fields: [loteId], references: [id])
+  retiradoPor     Usuario                   @relation("LoteVencidoRetiradoPor", fields: [retiradoPorId], references: [id])
+  resueltoPor     Usuario?                  @relation("LoteVencidoResueltoPor", fields: [resueltoPorId], references: [id])
+
+  @@index([loteId, estado])
+  @@index([retiradoAt])
+  @@map("gestiones_lotes_vencidos")
 }
 
 model MotivoMovimientoInventario {
@@ -2261,6 +2287,12 @@ enum EstadoLote {
   BLOQUEADO
   VENCIDO
   AGOTADO
+}
+
+enum EstadoGestionLoteVencido {
+  RETIRADO
+  DEVUELTO
+  DESTRUIDO
 }
 
 /// Estados de una compra.

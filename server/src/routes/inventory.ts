@@ -7,6 +7,8 @@ import {
   createInventoryLot,
   getInventoryDashboard,
   transferInventoryLot,
+  retireExpiredLot,
+  resolveExpiredLot,
 } from '../modules/inventory/inventory.service.js'
 
 const inventoryDashboardQuerySchema = z.object({
@@ -49,6 +51,9 @@ const transferInventoryLotSchema = z.object({
   observaciones: z.string().max(255).optional(),
 })
 
+const retireExpiredLotSchema = z.object({ lotId: z.string().uuid(), quantity: z.number().int().positive(), reason: z.string().trim().min(3).max(255) })
+const resolveExpiredLotSchema = z.object({ managementId: z.string().uuid(), disposition: z.enum(['DEVUELTO', 'DESTRUIDO']), constancia: z.string().max(255).optional() })
+
 export async function inventoryRoutes(app: FastifyInstance) {
   app.get('/movements', async (request) => {
     const query = z.object({
@@ -78,4 +83,7 @@ export async function inventoryRoutes(app: FastifyInstance) {
     const body = transferInventoryLotSchema.parse(request.body)
     return transferInventoryLot(body, request)
   })
+
+  app.post('/lots/expired/retire', async (request) => retireExpiredLot(retireExpiredLotSchema.parse(request.body), request))
+  app.post('/lots/expired/resolve', async (request) => resolveExpiredLot(resolveExpiredLotSchema.parse(request.body), request))
 }

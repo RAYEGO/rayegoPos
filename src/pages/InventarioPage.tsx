@@ -299,6 +299,10 @@ export function InventarioPage() {
   const [dashboardError, setDashboardError] = useState<string | null>(null)
   const [isAdjustDialogOpen, setIsAdjustDialogOpen] = useState(false)
   const [isTransferDialogOpen, setIsTransferDialogOpen] = useState(false)
+  const [expiredLotDialog, setExpiredLotDialog] = useState<InventoryLotView | null>(null)
+  const [expiredQuantity, setExpiredQuantity] = useState('')
+  const [expiredReason, setExpiredReason] = useState('')
+  const [expiredProof, setExpiredProof] = useState('')
   const [isMutating, setIsMutating] = useState(false)
   const [showSummary, setShowSummary] = useState(false)
   const [lotsPage, setLotsPage] = useState(1)
@@ -624,6 +628,35 @@ export function InventarioPage() {
     }
   }
 
+  async function handleRetireExpiredLot() {
+    if (!accessToken || !expiredLotDialog) return
+    const quantity = Number(expiredQuantity)
+    if (!Number.isInteger(quantity) || quantity < 1 || expiredReason.trim().length < 3) {
+      toast.error('Indica una cantidad disponible y el motivo del retiro.')
+      return
+    }
+    setIsMutating(true)
+    try {
+      await inventoryService.retireExpiredLot(accessToken, { lotId: expiredLotDialog.id, quantity, reason: expiredReason.trim() })
+      toast.success('Lote vencido retirado del stock vendible.')
+      setExpiredQuantity(''); setExpiredReason(''); setExpiredLotDialog(null)
+      await loadDashboard(); setMovementRevision((value) => value + 1)
+    } catch (error) { toast.error(getApiErrorMessage(error)) }
+    finally { setIsMutating(false) }
+  }
+
+  async function handleResolveExpiredLot(managementId: string, disposition: 'DEVUELTO' | 'DESTRUIDO') {
+    if (!accessToken) return
+    setIsMutating(true)
+    try {
+      await inventoryService.resolveExpiredLot(accessToken, { managementId, disposition, constancia: expiredProof.trim() || undefined })
+      toast.success(disposition === 'DEVUELTO' ? 'Devolución registrada.' : 'Destrucción registrada.')
+      setExpiredProof(''); setExpiredLotDialog(null)
+      await loadDashboard(); setMovementRevision((value) => value + 1)
+    } catch (error) { toast.error(getApiErrorMessage(error)) }
+    finally { setIsMutating(false) }
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1600px] space-y-4 p-4 md:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -903,7 +936,10 @@ export function InventarioPage() {
                               </div>
                             </TableCell>
                             <TableCell className="text-right">
-                              <Button type="button" variant="outline" size="icon" className="h-11 w-11" disabled={!canManageInventory} title="Ajustar lote" aria-label={`Ajustar lote ${lot.lotCode} de ${lot.productName}`} onClick={(event) => { event.stopPropagation(); openAdjustDialog(lot) }}><SlidersHorizontal className="h-4 w-4" /></Button>
+                              <div className="flex justify-end gap-1">
+                                {(lot.status === 'VENCIDO' || lot.expiredHandling.length > 0) && canManageInventory ? <Button type="button" variant="outline" size="sm" className="h-10 border-amber-500/50 text-amber-800 dark:text-amber-300" onClick={(event) => { event.stopPropagation(); setExpiredLotDialog(lot); setExpiredQuantity(''); setExpiredReason(''); setExpiredProof('') }}>Gestionar vencido</Button> : null}
+                                <Button type="button" variant="outline" size="icon" className="h-11 w-11" disabled={!canManageInventory} title="Ajustar lote" aria-label={`Ajustar lote ${lot.lotCode} de ${lot.productName}`} onClick={(event) => { event.stopPropagation(); openAdjustDialog(lot) }}><SlidersHorizontal className="h-4 w-4" /></Button>
+                              </div>
                             </TableCell>
                           </TableRow>
                         ))}
@@ -1420,6 +1456,33 @@ export function InventarioPage() {
               </div>
             </div>
           </form>
+        </SidePanelContent>
+      </SidePanel>
+
+      <SidePanel open={Boolean(expiredLotDialog)} onOpenChange={(open) => { if (!open) setExpiredLotDialog(null) }}>
+        <SidePanelContent className="p-0">
+          {expiredLotDialog ? <div className="flex h-full min-h-0 flex-col">
+            <div className="flex items-start justify-between border-b bg-popover px-6 py-4">
+              <div><p className="font-semibold">Gestión de lote vencido</p><p className="text-sm text-muted-foreground">{expiredLotDialog.productName} · Lote {expiredLotDialog.lotCode}</p></div>
+              <SidePanelClose asChild><Button variant="outline" size="icon" className="h-10 w-10"><X className="h-4 w-4" /></Button></SidePanelClose>
+            </div>
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5">
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">Las unidades retiradas pasan a stock bloqueado y dejan de estar disponibles para venta. La devolución o destrucción se registra después.</div>
+              <div className="rounded-xl border p-4"><h3 className="font-medium">Retirar del stock vendible</h3><p className="mt-1 text-sm text-muted-foreground">Disponible ahora: {formatQuantity(expiredLotDialog.availableUnits)} {expiredLotDialog.unitSymbol}</p>
+                <label className="mt-3 block text-sm font-medium">Cantidad</label><Input type="number" min="1" max={expiredLotDialog.availableUnits} step="1" value={expiredQuantity} onChange={(event) => setExpiredQuantity(event.target.value)} disabled={expiredLotDialog.availableUnits < 1} />
+                <label className="mt-3 block text-sm font-medium">Motivo del retiro</label><Textarea rows={2} maxLength={255} value={expiredReason} onChange={(event) => setExpiredReason(event.target.value)} placeholder="Ej.: vencimiento detectado en revisión de anaquel" />
+                <Button className="mt-3" disabled={isMutating || expiredLotDialog.availableUnits < 1} onClick={() => void handleRetireExpiredLot()}>Registrar retiro</Button>
+              </div>
+              <div className="space-y-3"><h3 className="font-medium">Retiros y disposición</h3>
+                {expiredLotDialog.expiredHandling.length === 0 ? <p className="text-sm text-muted-foreground">Aún no hay retiros registrados para este lote.</p> : expiredLotDialog.expiredHandling.map((handling) => <div key={handling.id} className="rounded-xl border p-3 text-sm">
+                  <div className="flex items-center justify-between"><span>{formatQuantity(handling.quantity)} {expiredLotDialog.unitSymbol}</span><Badge variant={handling.status === 'RETIRADO' ? 'warning' : 'outline'}>{handling.status === 'RETIRADO' ? 'Retirado · pendiente' : handling.status === 'DEVUELTO' ? 'Devuelto' : 'Destruido'}</Badge></div>
+                  <p className="mt-1 text-muted-foreground">Motivo: {handling.reason}</p>
+                  {handling.proof ? <p className="text-muted-foreground">Constancia: {handling.proof}</p> : null}
+                  {handling.status === 'RETIRADO' ? <div className="mt-3 space-y-2"><label className="block text-sm font-medium">Constancia o referencia (opcional)</label><Input maxLength={255} value={expiredProof} onChange={(event) => setExpiredProof(event.target.value)} placeholder="Documento, guía o acta"/><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={isMutating} onClick={() => void handleResolveExpiredLot(handling.id, 'DEVUELTO')}>Marcar devuelto</Button><Button variant="destructive" disabled={isMutating} onClick={() => void handleResolveExpiredLot(handling.id, 'DESTRUIDO')}>Marcar destruido</Button></div></div> : null}
+                </div>)}
+              </div>
+            </div>
+          </div> : null}
         </SidePanelContent>
       </SidePanel>
 
