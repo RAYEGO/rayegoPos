@@ -140,35 +140,14 @@ export function DashboardPage() {
 
   const loadDashboard = useCallback(async () => {
     if (!accessToken) {
-      console.debug(
-        '[DASHBOARD] loadDashboard: accessToken NO ESTÁ DISPONIBLE (session?.accessToken vacío). Early return.',
-        {
-          sessionExists: session !== null,
-          accessTokenLength: accessToken.length,
-          accessTokenPreview: accessToken.slice(0, 16) || '(vacío)',
-        },
-      )
       return
     }
 
-    console.debug(
-      `[DASHBOARD] loadDashboard INICIADO con accessToken=${accessToken.slice(0, 16)}... (total ${accessToken.length} chars)`,
-    )
     setIsLoading(true)
     setError(null)
 
     try {
       const response = await dashboardService.getOverview(accessToken)
-      console.debug(
-        '[DASHBOARD] loadDashboard OK → dashboard data recibida.',
-        {
-          hasActiveDrawer: Boolean(response.cash?.activeDrawer),
-          todaySalesCount: response.sales?.todayCount ?? 0,
-          alertsCount:
-            (response.alerts?.expiringLotsCount ?? 0) +
-            (response.alerts?.lowStockProductsCount ?? 0),
-        },
-      )
       setDashboard(response)
     } catch (nextError) {
       const status = nextError instanceof ApiError ? nextError.status : -1

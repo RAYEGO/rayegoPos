@@ -126,26 +126,10 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
         const now = Date.now()
         const candidateDeadline = now + settings.idleTimeoutMs
         if (candidateDeadline > idleDeadlineRef.current) {
-          console.log('[INACTIVITY DEADLINE RESET]', {
-            reason: 'session-authenticated (false→true)',
-            eventType: 'auth-transition',
-            oldDeadline: idleDeadlineRef.current,
-            newDeadline: candidateDeadline,
-            timeLeftBeforeMs: Math.max(0, idleDeadlineRef.current - now),
-            timeLeftAfterMs: settings.idleTimeoutMs,
-          })
           lastReportAtRef.current = now
           idleDeadlineRef.current = candidateDeadline
           lastIdleUpdateRef.current = 0
           lastAbsoluteWarningShownAtRef.current = 0
-        } else {
-          console.log('[INACTIVITY DEADLINE OVERWRITE SKIPPED]', {
-            reason: 'session-authenticated (false→true) candidate <= existing (extended by prior activity pre-auth)',
-            eventType: 'auth-transition',
-            oldDeadline: idleDeadlineRef.current,
-            candidateDeadline,
-            timeLeftPreservedMs: Math.max(0, idleDeadlineRef.current - now),
-          })
         }
       }
     }
@@ -177,7 +161,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
   const markExpired = useCallback(
     (details: SessionExpirationDetails) => {
-      console.log('[INACTIVITY] markExpired CALLED', details)
       const HIGH_PRIORITY_REASONS: Array<SessionExpirationDetails['reason']> = [
         'manual-logout',
         'idle-timeout',
@@ -187,30 +170,20 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
       const graceLeft = ACK_GRACE_MS - (Date.now() - userAcknowledgedAtRef.current)
       if (graceLeft > 0 && !isHighPriority) {
-        console.log('[INACTIVITY] markExpired SKIPPED ACK_GRACE', {
-          graceLeftMs: graceLeft,
-          reason: details.reason,
-          userAcknowledgedAt: userAcknowledgedAtRef.current,
-          now: Date.now(),
-        })
         return
       }
 
       if (statusRef.current === 'expired' && !isHighPriority) {
-        console.log('[INACTIVITY] markExpired SKIPPED STATUS_EXPIRED', details.reason)
         return
       }
 
       if (logoutInFlightRef.current) {
         if (!isHighPriority) {
-          console.log('[INACTIVITY] markExpired SKIPPED LOGOUT_IN_FLIGHT (soft reason)', details.reason)
           return
         }
-        console.log('[INACTIVITY] markExpired BYPASS LOGOUT_IN_FLIGHT (high priority)', details.reason)
         logoutInFlightRef.current = false
       }
 
-      console.log('[INACTIVITY] markExpired PROCEEDING (all guards passed)', details.reason)
       try {
         logoutInFlightRef.current = true
         setLastExpirationDetails(details)
@@ -226,10 +199,8 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
             /* ignore */
           }
         }
-        console.log('[INACTIVITY] markExpired CALLING LOGOUT', details.reason, details.message)
         void logout(details.message)
       } finally {
-        console.log('[INACTIVITY] markExpired FINALLY → logoutInFlightRef reset to false', details.reason)
         logoutInFlightRef.current = false
       }
     },
@@ -256,11 +227,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
           const next = prev - 1
           if (next <= 0) {
             clearWarningInterval()
-            console.log('[INACTIVITY COUNTDOWN ZERO]', {
-              status: statusRef.current,
-              warningReason: warningReasonRef.current,
-              next,
-            })
             if (statusRef.current !== 'warning') return 0
             if (warningReasonRef.current === 'absolute-expiry') {
               markExpired({
@@ -430,14 +396,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       const newDeadline = now + settings.idleTimeoutMs
       idleDeadlineRef.current = newDeadline
       lastIdleUpdateRef.current = 0
-      console.log('[INACTIVITY DEADLINE RESET]', {
-        reason: 'warning-acknowledge',
-        eventType: 'acknowledgeWarning',
-        oldDeadline,
-        newDeadline,
-        timeLeftBefore,
-        timeLeftAfter: settings.idleTimeoutMs,
-      })
 
       const snapshotReason = warningReasonRef.current
       const cur = sessionRef.current
@@ -528,23 +486,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     const now = Date.now()
     const candidateDeadline = now + newSettings.idleTimeoutMs
     if (candidateDeadline > idleDeadlineRef.current) {
-      console.log('[INACTIVITY DEADLINE RESET]', {
-        reason: 'settings-read-hydration (only future)',
-        eventType: 'settings-hydration',
-        oldDeadline: idleDeadlineRef.current,
-        newDeadline: candidateDeadline,
-        timeLeftBefore: Math.max(0, idleDeadlineRef.current - now),
-        timeLeftAfter: newSettings.idleTimeoutMs,
-      })
       idleDeadlineRef.current = candidateDeadline
-    } else {
-      console.log('[INACTIVITY DEADLINE OVERWRITE SKIPPED]', {
-        reason: 'settings-read-hydration candidate not future',
-        eventType: 'settings-hydration',
-        oldDeadline: idleDeadlineRef.current,
-        candidateDeadline,
-        timeLeftPreserved: Math.max(0, idleDeadlineRef.current - now),
-      })
     }
     setIdleTimeLeftMs(
       candidateDeadline > idleDeadlineRef.current
@@ -630,12 +572,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
         clampedLeft <= settings.warningCountdownMs &&
         warningReasonRef.current !== 'absolute-expiry'
       ) {
-        console.log('[INACTIVITY WARNING TRIGGER]', {
-          leftMs: clampedLeft,
-          warningMs: settings.warningCountdownMs,
-          status: statusRef.current,
-          warningReason: warningReasonRef.current,
-        })
         transitionToWarning('inactivity')
       }
 

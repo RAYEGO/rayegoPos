@@ -80,9 +80,6 @@ export type RefreshSessionResult =
 export const authService = {
   async login(payload: LoginPayload): Promise<AuthSession> {
     try {
-      console.debug(
-        `[AUTH] authService.login: POST /api/auth/login REAL con email=${payload.email} branchId=${payload.branchId ?? 'auto'}`,
-      )
       const response = await apiRequest<AuthSession | AuthBranchSelectionResponse>(
         '/api/auth/login',
         {
@@ -101,9 +98,6 @@ export const authService = {
         throw new BranchSelectionRequiredError(response.branches)
       }
 
-      console.debug(
-        `[AUTH] authService.login: LOGIN REAL EXITOSO accessToken=${response.accessToken?.slice(0, 16)}... user.rolesTipo=${typeof (response as AuthSession).user?.roles} rolesPresentes=${'user' in response && 'roles' in (response as AuthSession).user}`,
-      )
       setSessionStorageTarget(response, payload.remember ? 'local' : 'session')
       return response
     } catch (error) {
@@ -156,24 +150,17 @@ export const authService = {
       if (refreshed.ok) return refreshed.session
     }
 
-    const tokenPreview = session.accessToken?.slice(0, 16) ?? 'N/A'
-    console.debug(
-      `[AUTH] restoreSession: llamada a GET /api/auth/me con accessToken=${tokenPreview}...`,
-    )
     try {
       const result = await apiRequest<AuthSession>('/api/auth/me', {
         accessToken: session.accessToken,
         skipRefresh: false,
       })
       if (result) overwriteStoredSession(result)
-      console.debug(
-        `[AUTH] restoreSession: /api/auth/me OK, nueva sesión accessToken=${result.accessToken?.slice(0, 16)}...`,
-      )
       return result
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
         console.warn(
-          `[AUTH] restoreSession: /api/auth/me devolvió 401. Intentando refreshToken como último recurso. accessToken usado=${tokenPreview}...`,
+          '[AUTH] restoreSession: /api/auth/me devolvió 401. Intentando refreshToken como último recurso.',
         )
         if (refreshCandidate) {
           const refreshed = await performTokenRefresh()
