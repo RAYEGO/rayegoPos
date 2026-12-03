@@ -4740,7 +4740,7 @@ export function ComprasPage() {
                 <div
                   data-order-ui
                   data-order-internal-only
-                  className="bg-white border border-slate-200 shadow-sm rounded-xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm"
+                  className="rounded-xl border border-border bg-card p-5 text-sm text-card-foreground shadow-sm grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
                 >
                   <div>
                     <p className="text-[11px] uppercase tracking-widest text-muted-foreground mb-1">Sucursal</p>
@@ -4763,7 +4763,7 @@ export function ComprasPage() {
                 <div
                   data-order-ui
                   data-order-internal-only
-                  className="bg-white border border-slate-200 shadow-sm rounded-xl p-5 grid grid-cols-1 sm:grid-cols-3 gap-5 text-sm"
+                  className="rounded-xl border border-border bg-card p-5 text-sm text-card-foreground shadow-sm grid grid-cols-1 gap-5 sm:grid-cols-3"
                 >
                   <div>
                     <p className="text-[11px] uppercase tracking-widest text-muted-foreground mb-1">Total documento</p>
@@ -4773,7 +4773,7 @@ export function ComprasPage() {
                   </div>
                   <div>
                     <p className="text-[11px] uppercase tracking-widest text-muted-foreground mb-1">Pagado</p>
-                    <p className="text-emerald-700 font-semibold text-2xl leading-none">
+                    <p className="font-semibold text-2xl leading-none text-emerald-700 dark:text-emerald-400">
                       {formatCurrency(selectedOrderDetail.order.paidAmount)}
                     </p>
                     <p className="text-xs text-muted-foreground mt-1">
@@ -4784,8 +4784,8 @@ export function ComprasPage() {
                     <p className="text-[11px] uppercase tracking-widest text-muted-foreground mb-1">Saldo pendiente</p>
                     <p className={`font-semibold text-2xl leading-none ${
                       (selectedOrderDetail.order.adjustedPendingAmount ?? 0) > 0
-                        ? 'text-amber-700'
-                        : 'text-emerald-700'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-emerald-700 dark:text-emerald-400'
                     }`}>
                       {formatCurrency(selectedOrderDetail.order.adjustedPendingAmount)}
                     </p>
