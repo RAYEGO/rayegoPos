@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
 import { AlertTriangle, Clock, LogIn } from 'lucide-react'
 import {
   Dialog,
@@ -12,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { useInactivityContext } from '@/contexts/InactivityProvider'
 
 export function SessionWarningModal() {
+  const location = useLocation()
   const {
     status,
     warningReason,
@@ -22,7 +24,8 @@ export function SessionWarningModal() {
     markExpired,
   } = useInactivityContext()
 
-const open = status === 'warning'
+const isProtectedArea = location.pathname.startsWith('/app') || location.pathname.startsWith('/print/')
+const open = isProtectedArea && status === 'warning'
 const handlingContinueRef = useRef(false)
 
 const handleContinue = useCallback(async () => {
