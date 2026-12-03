@@ -112,10 +112,7 @@ function resolveLotStatus({
   reservedUnits: number
   blockedUnits: number
 }) {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-
-  if (expiryDate < today) {
+  if (formatDate(expiryDate)! < getDateKeyInTimeZone(new Date())) {
     return EstadoLote.VENCIDO
   }
 
@@ -352,7 +349,12 @@ async function buildLotResponse(client: PrismaQueryable, lotId: string) {
     availableUnits: decimalToNumber(lot.stockDisponible),
     reservedUnits: decimalToNumber(lot.stockReservado),
     blockedUnits: decimalToNumber(lot.stockBloqueado),
-    status: lot.estado,
+    status: resolveLotStatus({
+      expiryDate: lot.fechaVencimiento,
+      availableUnits: decimalToNumber(lot.stockDisponible),
+      reservedUnits: decimalToNumber(lot.stockReservado),
+      blockedUnits: decimalToNumber(lot.stockBloqueado),
+    }),
     observations: lot.observaciones,
     expiresSoon: isExpiringSoon(lot.fechaVencimiento),
   }
@@ -368,7 +370,6 @@ export async function getInventoryDashboard(
   const lotWhere: Prisma.LoteWhereInput = {
     deletedAt: null,
     sucursal: { empresaId: companyId, deletedAt: null },
-    ...(filters.status ? { estado: filters.status } : {}),
     sucursalId: branchId,
     ...(filters.productId ? { productoId: filters.productId } : {}),
     ...(search
@@ -619,14 +620,23 @@ export async function getInventoryDashboard(
       availableUnits: decimalToNumber(lot.stockDisponible),
       reservedUnits: decimalToNumber(lot.stockReservado),
       blockedUnits: decimalToNumber(lot.stockBloqueado),
-      status: lot.estado,
+      status: resolveLotStatus({
+        expiryDate: lot.fechaVencimiento,
+        availableUnits: decimalToNumber(lot.stockDisponible),
+        reservedUnits: decimalToNumber(lot.stockReservado),
+        blockedUnits: decimalToNumber(lot.stockBloqueado),
+      }),
       observations: lot.observaciones,
       expiresSoon: isExpiringSoon(lot.fechaVencimiento),
     }
   })
 
+  const visibleLots = filters.status
+    ? mappedLots.filter((lot) => lot.status === filters.status)
+    : mappedLots
+
   const branchSummary = Array.from(
-    mappedLots.reduce((summaryMap, lot) => {
+    visibleLots.reduce((summaryMap, lot) => {
       const current = summaryMap.get(lot.branchId) ?? {
         id: lot.branchId,
         name: lot.branchName,
@@ -672,7 +682,7 @@ export async function getInventoryDashboard(
     expiringSoonCount: branch.expiringSoonCount,
   }))
 
-  const fifoCandidates = [...mappedLots]
+  const fifoCandidates = [...visibleLots]
     .filter(
       (lot) =>
         lot.availableUnits > 0 &&
@@ -686,7 +696,7 @@ export async function getInventoryDashboard(
     })
     .slice(0, 5)
 
-  const alerts = mappedLots
+  const alerts = visibleLots
     .filter(
       (lot) =>
         lot.status === EstadoLote.BLOQUEADO ||
@@ -736,20 +746,20 @@ export async function getInventoryDashboard(
     scope: { canConsolidate, branchId: branchId ?? null },
     summary: {
       totalAvailableUnits: Number(
-        mappedLots.reduce((sum, lot) => sum + lot.availableUnits, 0).toFixed(2),
+        visibleLots.reduce((sum, lot) => sum + lot.availableUnits, 0).toFixed(2),
       ),
       totalReservedUnits: Number(
-        mappedLots.reduce((sum, lot) => sum + lot.reservedUnits, 0).toFixed(2),
+        visibleLots.reduce((sum, lot) => sum + lot.reservedUnits, 0).toFixed(2),
       ),
       totalBlockedUnits: Number(
-        mappedLots.reduce((sum, lot) => sum + lot.blockedUnits, 0).toFixed(2),
+        visibleLots.reduce((sum, lot) => sum + lot.blockedUnits, 0).toFixed(2),
       ),
-      expiringSoonCount: mappedLots.filter((lot) => lot.expiresSoon).length,
-      branchCount: new Set(mappedLots.map((lot) => lot.branchId)).size,
-      lotCount: mappedLots.length,
+      expiringSoonCount: visibleLots.filter((lot) => lot.expiresSoon).length,
+      branchCount: new Set(visibleLots.map((lot) => lot.branchId)).size,
+      lotCount: visibleLots.length,
     },
     branchSummary,
-    lots: mappedLots,
+    lots: visibleLots,
     movements: mappedMovements,
     alerts,
     fifoCandidates,
