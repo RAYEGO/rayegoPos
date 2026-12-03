@@ -80,12 +80,10 @@ const handleContinue = useCallback(async () => {
 
 
   const handleLogoutNow = () => {
-    console.log('[SESSION WARNING] CLOSE CLICK')
     markExpired({
       reason: 'manual-logout',
       message: 'El usuario solicitó cerrar sesión desde el aviso de inactividad.',
     })
-    console.log('[SESSION WARNING] handleLogoutNow MARK EXPIRED RETURNED')
   }
   return open ? (
     <Dialog

@@ -112,9 +112,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logoutRef = useRef<(reason?: string) => Promise<void>>(async () => {})
 
   const logout = useCallback(async (reason?: string) => {
-    console.warn(
-      `[AUTH] logout INICIADO. Motivo: ${reason ?? 'sin motivo explícito'}. Sesión actual será destruida (accessToken=${session?.accessToken?.slice(0, 16) ?? 'ninguna'}...)`,
-    )
     try {
       await authService.logout(session)
     } catch (error) {
@@ -123,7 +120,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionRef.current = null
       setSessionState(null)
       clearStoredSession()
-      console.warn('[AUTH] logout COMPLETADO: session=null, storage limpiado.')
     }
   }, [session])
 
@@ -148,42 +144,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const storedSession = readStoredSession()
 
     if (!storedSession) {
-      console.debug('[AUTH] Bootstrap: no hay sesión almacenada → isBootstrapping=false')
       sessionRef.current = null
       setIsBootstrapping(false)
       return
     }
 
-    const tokenPreview = storedSession.accessToken?.slice(0, 16) ?? 'N/A'
-    console.debug(
-      `[AUTH] Bootstrap: encontrada sesión almacenada (accessToken=${tokenPreview}...) → restoreSession iniciado`,
-      {
-        hasAccessToken: Boolean(storedSession.accessToken),
-        hasRefreshToken: Boolean(storedSession.refreshToken),
-        hasRolesArray: Array.isArray(storedSession.user?.roles),
-        hasPermissionsArray: Array.isArray(storedSession.user?.permissions),
-        userId: storedSession.user?.id ?? null,
-        branchId: storedSession.user?.branchId ?? null,
-        companyId: storedSession.user?.companyId ?? null,
-      },
-    )
-
     void authService
       .restoreSession(storedSession)
       .then((nextSession) => {
         if (!nextSession) {
-          console.debug(
-            '[AUTH] Bootstrap: restoreSession devolvió null → SESIÓN INVÁLIDA, se limpia storage y session=null',
-          )
           clearStoredSession()
           sessionRef.current = null
           setSessionState(null)
           return
         }
 
-        console.debug(
-          `[AUTH] Bootstrap: restoreSession OK (accessToken=${nextSession.accessToken?.slice(0, 16)}...) → setSession actualizada`,
-        )
         setSession(nextSession)
       })
       .catch((err) => {
@@ -251,24 +226,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [syncSessionFromStorage])
 
   const login = useCallback(async (payload: LoginPayload) => {
-    console.debug(
-      `[AUTH] login: inicio con email=${payload.email} remember=${payload.remember} branchId=${payload.branchId ?? 'auto'}`,
-    )
     const nextSession = await authService.login(payload)
-    console.debug(
-      `[AUTH] login: RESPUESTA EXITOSA (accessToken=${nextSession.accessToken?.slice(0, 16)}...). Estructura recibida:`,
-      {
-        hasAccessToken: Boolean(nextSession.accessToken),
-        hasRefreshToken: Boolean(nextSession.refreshToken),
-        sessionKeys: Object.keys(nextSession),
-        userKeys: Object.keys(nextSession.user ?? {}),
-        userId: nextSession.user?.id ?? null,
-        roles: nextSession.user?.roles ?? null,
-        permissions: nextSession.user?.permissions ?? null,
-        branchId: nextSession.user?.branchId ?? null,
-        companyId: nextSession.user?.companyId ?? null,
-      },
-    )
 
     setSession(nextSession)
 
@@ -276,25 +234,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const storage = payload.remember ? window.localStorage : window.sessionStorage
     storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(nextSession))
-    console.debug(
-      `[AUTH] login: sesión GUARDADA en storage (${payload.remember ? 'localStorage' : 'sessionStorage'}). Verificación read-back:`,
-      (() => {
-        try {
-          const raw = storage.getItem(AUTH_STORAGE_KEY)
-          if (!raw) return 'READ-BACK FALLO: no existe key en storage'
-          const parsed = JSON.parse(raw) as AuthSession
-          return {
-            readBackAccessTokenMatches:
-              parsed.accessToken?.slice(0, 16) === nextSession.accessToken?.slice(0, 16),
-            accessTokenStored: parsed.accessToken?.slice(0, 16) ?? 'N/A',
-            userRolesType: typeof parsed.user?.roles,
-            userPermissionsType: typeof parsed.user?.permissions,
-          }
-        } catch (e) {
-          return `READ-BACK FALLO: parse error ${String(e)}`
-        }
-      })(),
-    )
   }, [setSession])
 
   const requestPasswordReset = useCallback(

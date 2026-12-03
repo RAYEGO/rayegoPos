@@ -121,10 +121,6 @@ export async function apiRequestRaw<T>(
 ): Promise<ApiRawResult<T>> {
   const method = options.method ?? 'GET'
   const authToken = options.skipAuth ? undefined : resolveAccessToken(options.accessToken)
-  const authPreview = authToken
-    ? `Bearer ${authToken.slice(0, 16)}...`
-    : '(sin Authorization header)'
-  console.debug(`[API] REQUEST → ${method} ${path} | Authorization: ${authPreview}`)
 
   let response: Response
   try {
@@ -151,7 +147,6 @@ export async function apiRequestRaw<T>(
   }
 
   if (response.status === 204) {
-    console.debug(`[API] RESPONSE ← ${method} ${path} | status=${response.status} (no content)`)
     return { ok: true, data: undefined as T, status: response.status }
   }
 
@@ -175,9 +170,6 @@ export async function apiRequestRaw<T>(
     }
   }
 
-  console.debug(
-    `[API] RESPONSE OK ← ${method} ${path} | status=${response.status} | bodyKeys=${payload ? Object.keys(payload as Record<string, unknown>).join(',') : 'null'}`,
-  )
   return { ok: true, data: payload as T, status: response.status }
 }
 
@@ -189,9 +181,6 @@ export async function apiRequest<T>(
     const stored = peekStoredSession()
     if (stored?.accessToken && !isAccessTokenValid(stored.accessToken, 30_000)) {
       if (stored.refreshToken) {
-        console.debug(
-          `[API] Access token cerca de expirar antes de ${path}. Intentando refresh silencioso.`,
-        )
         const ref = await performTokenRefresh()
         if (ref.ok && ref.session.accessToken) {
           options = { ...options, accessToken: ref.session.accessToken }

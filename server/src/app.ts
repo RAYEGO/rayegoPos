@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import cors from '@fastify/cors'
 import jwt from '@fastify/jwt'
 import Fastify from 'fastify'
@@ -26,51 +25,9 @@ import usersRoutes from './routes/users.js'
 import { rtRoutes } from './routes/rt.js'
 import rolesRoutes from './routes/roles.js'
 
-const performanceDebugConfig = (() => {
-  const fallback = {
-    url: 'http://127.0.0.1:7777/event',
-    sessionId: 'system-performance-audit',
-  }
-
-  try {
-    const content = readFileSync('.dbg/system-performance-audit.env', 'utf8')
-    return {
-      url: content.match(/DEBUG_SERVER_URL=(.+)/)?.[1]?.trim() || fallback.url,
-      sessionId:
-        content.match(/DEBUG_SESSION_ID=(.+)/)?.[1]?.trim() || fallback.sessionId,
-    }
-  } catch {
-    return fallback
-  }
-})()
-
-function reportPerformanceDebugEvent(payload: {
-  runId: 'pre-fix' | 'post-fix'
-  hypothesisId: string
-  location: string
-  msg: string
-  data: Record<string, unknown>
-}) {
-  void fetch(performanceDebugConfig.url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      sessionId: performanceDebugConfig.sessionId,
-      ts: Date.now(),
-      ...payload,
-    }),
-  }).catch(() => null)
-}
-
 export function createApp() {
   const app = Fastify({
     logger: true,
-  })
-
-  app.addHook('onRequest', async (request) => {
-    // #region debug-point A:api-request-start
-    ;(request as typeof request & { __debugStartedAt?: number }).__debugStartedAt = Date.now()
-    // #endregion
   })
 
   app.register(cors, {
@@ -119,27 +76,6 @@ export function createApp() {
           : undefined
       void reply.code(statusCode).send({ message, ...(code ? { code } : {}) })
     }
-  })
-
-  app.addHook('onResponse', async (request, reply) => {
-    // #region debug-point A:api-request-end
-    const startedAt = (request as typeof request & { __debugStartedAt?: number }).__debugStartedAt
-    const durationMs = typeof startedAt === 'number' ? Date.now() - startedAt : null
-    reportPerformanceDebugEvent({
-      runId: 'pre-fix',
-      hypothesisId: 'A',
-      location: 'server/src/app.ts:onResponse',
-      msg: '[DEBUG] API endpoint timing',
-      data: {
-        requestId: request.id,
-        method: request.method,
-        url: request.url,
-        route: request.routeOptions.url,
-        statusCode: reply.statusCode,
-        durationMs,
-      },
-    })
-    // #endregion
   })
 
   app.get('/', async () => ({
@@ -236,54 +172,6 @@ export function createApp() {
   })
 
   app.setErrorHandler((error, _request, reply) => {
-    // #region debug-point purchase-payment-advance-500.error-handler
-    try {
-      const debugServerUrl = process.env.DEBUG_SERVER_URL?.trim()
-      const sessionId = (process.env.DEBUG_SESSION_ID ?? 'session').trim() || 'session'
-      const request = _request as {
-        id?: string
-        method?: string
-        url?: string
-      }
-      const statusCode =
-        error instanceof ZodError
-          ? 400
-          : typeof error === 'object' &&
-              error !== null &&
-              'statusCode' in error &&
-              typeof (error as { statusCode?: unknown }).statusCode === 'number'
-            ? (error as { statusCode: number }).statusCode
-            : 500
-
-      if (debugServerUrl) {
-        void fetch(`${debugServerUrl.replace(/\/+$/, '')}/log`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            sessionId,
-            event: 'api.error',
-            statusCode,
-            requestId: request.id ?? null,
-            method: request.method ?? null,
-            url: request.url ?? null,
-            error: {
-              name: (error as { name?: unknown })?.name ?? null,
-              message: (error as { message?: unknown })?.message ?? null,
-              stack: (error as { stack?: unknown })?.stack ?? null,
-              prismaCode:
-                typeof error === 'object' && error !== null && 'code' in error
-                  ? (error as { code?: unknown }).code
-                  : null,
-              prismaMeta:
-                typeof error === 'object' && error !== null && 'meta' in error
-                  ? (error as { meta?: unknown }).meta
-                  : null,
-            },
-          }),
-        }).catch(() => null)
-      }
-    } catch {}
-    // #endregion debug-point purchase-payment-advance-500.error-handler
     const requestId =
       typeof _request === 'object' &&
       _request !== null &&
