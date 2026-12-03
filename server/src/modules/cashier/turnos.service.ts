@@ -329,6 +329,10 @@ export async function assertNoActiveCashTurnForUser(
       estado: EstadoTurnoCaja.ACTIVO,
       aperturaCaja: {
         deletedAt: null,
+        // Un turno solo cuenta como activo para bloquear nuevas operaciones si
+        // su apertura sigue abierta. Si la apertura ya se cerró, un turno
+        // inconsistente/histórico no debe bloquear una caja nueva.
+        estado: EstadoAperturaCaja.ABIERTA,
         caja: {
           deletedAt: null,
           estado: 'ACTIVA',
