@@ -104,7 +104,6 @@ function isExpiringSoon(value: Date) {
 function resolveLotStatus({
   expiryDate,
   availableUnits,
-  reservedUnits,
   blockedUnits,
 }: {
   expiryDate: Date
@@ -112,16 +111,12 @@ function resolveLotStatus({
   reservedUnits: number
   blockedUnits: number
 }) {
+  if (availableUnits <= 0) {
+    return blockedUnits > 0 ? EstadoLote.BLOQUEADO : EstadoLote.AGOTADO
+  }
+
   if (formatDate(expiryDate)! < getDateKeyInTimeZone(new Date())) {
     return EstadoLote.VENCIDO
-  }
-
-  if (availableUnits <= 0 && blockedUnits > 0) {
-    return EstadoLote.BLOQUEADO
-  }
-
-  if (availableUnits <= 0 && reservedUnits <= 0 && blockedUnits <= 0) {
-    return EstadoLote.AGOTADO
   }
 
   return EstadoLote.ACTIVO
@@ -356,7 +351,7 @@ async function buildLotResponse(client: PrismaQueryable, lotId: string) {
       blockedUnits: decimalToNumber(lot.stockBloqueado),
     }),
     observations: lot.observaciones,
-    expiresSoon: isExpiringSoon(lot.fechaVencimiento),
+    expiresSoon: decimalToNumber(lot.stockDisponible) > 0 && isExpiringSoon(lot.fechaVencimiento),
   }
 }
 
@@ -627,7 +622,7 @@ export async function getInventoryDashboard(
         blockedUnits: decimalToNumber(lot.stockBloqueado),
       }),
       observations: lot.observaciones,
-      expiresSoon: isExpiringSoon(lot.fechaVencimiento),
+      expiresSoon: decimalToNumber(lot.stockDisponible) > 0 && isExpiringSoon(lot.fechaVencimiento),
     }
   })
 
