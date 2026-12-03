@@ -761,27 +761,27 @@ export async function sharePurchaseOrder(options: {
   // Fallback: menú simple de alternativas
   const sharePanel = document.createElement('div')
   sharePanel.className =
-    'fixed right-4 bottom-4 z-[9999] w-[320px] rounded-2xl border border-slate-200 bg-white shadow-2xl p-4 space-y-2'
+    'fixed right-4 bottom-4 z-[9999] w-[320px] rounded-2xl border border-border bg-popover text-popover-foreground shadow-2xl p-4 space-y-2'
   sharePanel.setAttribute('role', 'dialog')
   sharePanel.innerHTML = `
     <div class="flex items-start justify-between gap-3 mb-1">
       <div>
-        <div class="font-semibold text-slate-900">Compartir orden</div>
-        <div class="text-xs text-slate-500">Elige una alternativa para enviar la orden.</div>
+        <div class="font-semibold text-foreground">Compartir orden</div>
+        <div class="text-xs text-muted-foreground">Elige una alternativa para enviar la orden.</div>
       </div>
-      <button class="text-slate-400 hover:text-slate-600" aria-label="Cerrar">✕</button>
+      <button class="text-muted-foreground hover:text-foreground" aria-label="Cerrar">✕</button>
     </div>
-    <button data-act="download" class="w-full text-left rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2">
-      <div class="font-medium text-slate-900 text-sm">Descargar PDF</div>
-      <div class="text-xs text-slate-500">Archivo PDF para adjuntar en correos o mensajería.</div>
+    <button data-act="download" class="w-full text-left rounded-lg bg-background hover:bg-muted border border-border px-3 py-2 text-foreground">
+      <div class="font-medium text-foreground text-sm">Descargar PDF</div>
+      <div class="text-xs text-muted-foreground">Archivo PDF para adjuntar en correos o mensajería.</div>
     </button>
-    <button data-act="print" class="w-full text-left rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2">
-      <div class="font-medium text-slate-900 text-sm">Imprimir</div>
-      <div class="text-xs text-slate-500">Imprime física o guarda como PDF desde el sistema.</div>
+    <button data-act="print" class="w-full text-left rounded-lg bg-background hover:bg-muted border border-border px-3 py-2 text-foreground">
+      <div class="font-medium text-foreground text-sm">Imprimir</div>
+      <div class="text-xs text-muted-foreground">Imprime física o guarda como PDF desde el sistema.</div>
     </button>
-    <button data-act="copy" class="w-full text-left rounded-lg bg-slate-50 hover:bg-slate-100 border border-slate-200 px-3 py-2">
-      <div class="font-medium text-slate-900 text-sm">Copiar resumen</div>
-      <div class="text-xs text-slate-500">Pega el detalle en WhatsApp o cualquier chat.</div>
+    <button data-act="copy" class="w-full text-left rounded-lg bg-background hover:bg-muted border border-border px-3 py-2 text-foreground">
+      <div class="font-medium text-foreground text-sm">Copiar resumen</div>
+      <div class="text-xs text-muted-foreground">Pega el detalle en WhatsApp o cualquier chat.</div>
     </button>
   `
   document.body.appendChild(sharePanel)

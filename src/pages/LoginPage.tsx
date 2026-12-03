@@ -495,7 +495,7 @@ export function LoginPage() {
                     {demoAccounts.map((account) => (
                       <div
                         key={account.email}
-                        className="rounded-xl border border-info/20 bg-white/60 p-2.5 sm:p-3"
+                        className="rounded-xl border border-border bg-background/70 p-2.5 text-foreground dark:bg-background/50 sm:p-3"
                       >
                         <p className="text-sm font-medium text-foreground">
                           {account.session.user.roleName}
