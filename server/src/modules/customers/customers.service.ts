@@ -1,11 +1,13 @@
 import {
   CodigoFormaPago,
   EstadoAperturaCaja,
+  EstadoTurnoCaja,
   EstadoVenta,
   OperacionCaja,
   Prisma,
   TipoDocumentoIdentidad,
   TipoMovimientoCaja,
+  TipoMovimientoSaldoPrepago,
   TipoPersona,
 } from '@prisma/client'
 import type { FastifyRequest } from 'fastify'
@@ -168,6 +170,7 @@ function mapCustomer(customer: CustomerWithRelations) {
     permitirCredito: customer.permitirCredito,
     limiteCredito: decimalToNumber(customer.limiteCredito),
     saldoPendiente: decimalToNumber(customer.saldoPendiente),
+    saldoPrepago: decimalToNumber(customer.saldoPrepago),
     ubigeo: customer.ubigeo,
     fechaNacimiento: customer.fechaNacimiento ? customer.fechaNacimiento.toISOString() : null,
     activo: customer.activo,
@@ -526,12 +529,14 @@ export async function getCustomerAccountStatement(customerId: string, request: F
         permitirCredito: true,
         limiteCredito: true,
         saldoPendiente: true,
+        saldoPrepago: true,
       },
     }),
     prisma.formaPago.findMany({
       where: {
         deletedAt: null,
         activo: true,
+        codigo: { not: CodigoFormaPago.SALDO_CLIENTE },
       },
       select: {
         id: true,
@@ -551,6 +556,12 @@ export async function getCustomerAccountStatement(customerId: string, request: F
   const creditLimit = toMoney(customer.limiteCredito)
   const outstandingAmount = toMoney(customer.saldoPendiente)
   const availableCredit = toMoney(Math.max(0, creditLimit - outstandingAmount))
+  const walletMovements = await prisma.saldoPrepagoMovimiento.findMany({
+    where: { clienteId: customerId, empresaId: companyId },
+    include: { formaPago: { select: { nombre: true, codigo: true } } },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 100,
+  })
 
   const allCustomerSales = await prisma.venta.findMany({
     where: {
@@ -690,6 +701,7 @@ export async function getCustomerAccountStatement(customerId: string, request: F
       creditLimit,
       outstandingAmount,
       availableCredit,
+      prepaidBalance: toMoney(customer.saldoPrepago),
     },
     totals,
     options: {
@@ -708,7 +720,118 @@ export async function getCustomerAccountStatement(customerId: string, request: F
     },
     pendingSales: pendingSales.sort((a, b) => a.issueDate.localeCompare(b.issueDate)),
     movements: mappedMovements,
+    walletMovements: walletMovements.map((movement) => ({
+      id: movement.id,
+      createdAt: movement.createdAt.toISOString(),
+      type: movement.tipo,
+      amount: toMoney(movement.monto),
+      balanceAfter: toMoney(movement.saldoDespues),
+      branchId: movement.sucursalId,
+      reference: movement.referencia,
+      notes: movement.observaciones,
+      paymentMethodName: movement.formaPago?.nombre ?? null,
+      paymentMethodCode: movement.formaPago?.codigo ?? null,
+    })),
   }
+}
+
+type RechargeCustomerWalletPayload = {
+  monto: number
+  formaPagoId: string
+  referenciaExterna?: string | null
+  observaciones?: string | null
+}
+
+export async function rechargeCustomerWallet(
+  customerId: string,
+  payload: RechargeCustomerWalletPayload,
+  request: FastifyRequest,
+) {
+  await requirePermission(request, 'clientes.manage')
+  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
+  const amount = Number(Number(payload.monto).toFixed(2))
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw createHttpError(400, 'El monto de la recarga debe ser mayor a 0.')
+  }
+
+  const reference = toOptionalString(payload.referenciaExterna)
+  const notes = toOptionalString(payload.observaciones)
+  return prisma.$transaction(async (tx) => {
+    const [customer, paymentMethod, activeTurn] = await Promise.all([
+      tx.cliente.findFirst({
+        where: { id: customerId, deletedAt: null, activo: true, empresaId: companyId },
+        select: { id: true },
+      }),
+      tx.formaPago.findFirst({
+        where: {
+          id: payload.formaPagoId,
+          deletedAt: null,
+          activo: true,
+          codigo: { not: CodigoFormaPago.SALDO_CLIENTE },
+        },
+        select: { id: true, codigo: true, nombre: true },
+      }),
+      tx.turnoCaja.findFirst({
+        where: {
+          usuarioId: userId,
+          deletedAt: null,
+          estado: EstadoTurnoCaja.ACTIVO,
+          aperturaCaja: {
+            deletedAt: null,
+            estado: EstadoAperturaCaja.ABIERTA,
+            caja: { deletedAt: null, sucursalId: branchId, sucursal: { empresaId: companyId } },
+          },
+        },
+        orderBy: [{ fechaInicio: 'desc' }],
+        select: { id: true, aperturaCajaId: true },
+      }),
+    ])
+
+    if (!customer) throw createHttpError(404, 'El cliente no fue encontrado en esta empresa.')
+    if (!paymentMethod) throw createHttpError(400, 'Selecciona un medio de pago válido.')
+    if (!activeTurn) {
+      throw createHttpError(409, 'Debes tener un turno de caja activo para recibir la recarga.')
+    }
+
+    const updatedCustomer = await tx.cliente.update({
+      where: { id: customer.id },
+      data: { saldoPrepago: { increment: toDecimal(amount, 2) }, updatedById: userId },
+      select: { saldoPrepago: true },
+    })
+    const balanceAfter = decimalToNumber(updatedCustomer.saldoPrepago)
+
+    await tx.saldoPrepagoMovimiento.create({
+      data: {
+        clienteId: customer.id,
+        empresaId: companyId,
+        sucursalId: branchId,
+        formaPagoId: paymentMethod.id,
+        usuarioId: userId,
+        tipo: TipoMovimientoSaldoPrepago.RECARGA,
+        monto: toDecimal(amount, 2),
+        saldoDespues: toDecimal(balanceAfter, 2),
+        referencia: reference,
+        observaciones: notes,
+      },
+    })
+
+    await tx.movimientoCaja.create({
+      data: {
+        aperturaCajaId: activeTurn.aperturaCajaId,
+        turnoCajaId: activeTurn.id,
+        tipo: TipoMovimientoCaja.INGRESO,
+        operacion: OperacionCaja.INGRESO,
+        monto: toDecimal(amount, 2),
+        formaPagoId: paymentMethod.id,
+        referencia: reference ?? `Recarga saldo ${customer.id.slice(0, 8).toUpperCase()}`,
+        observaciones: ['Recarga de saldo prepago de cliente', notes].filter(Boolean).join(' · '),
+        createdById: userId,
+        updatedById: userId,
+      },
+    })
+
+    return { customerId: customer.id, amount, newBalance: balanceAfter }
+  }, { maxWait: 10_000, timeout: 20_000 })
 }
 
 export async function registerCustomerPayment(

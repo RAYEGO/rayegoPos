@@ -137,7 +137,6 @@ function ProductAutocomplete({
       productsService
         .list(accessToken, {
           search: query.trim(),
-          status: 'ACTIVO',
           page: 1,
           pageSize: 12,
           sortBy: 'name',
@@ -946,7 +945,6 @@ function ConfiguracionEmpresaPage() {
     while (page <= totalPages) {
       const response = await productsService.list(accessToken, {
         search: '',
-        status: 'ACTIVO',
         page,
         pageSize: 200,
         sortBy: 'name',
@@ -1123,10 +1121,6 @@ function ConfiguracionEmpresaPage() {
 
     if (!product) {
       throw new Error(IMPLEMENTATION_MESSAGES.SKU_NOT_FOUND)
-    }
-
-    if (product.status !== 'ACTIVO') {
-      throw new Error(IMPLEMENTATION_MESSAGES.PRODUCT_INACTIVE)
     }
 
     skuCache.set(normalizedSku.toLowerCase(), product)
@@ -3411,7 +3405,7 @@ function ConfiguracionEmpresaPage() {
                     <CardHeader>
                       <CardTitle className="text-sm">Lotes a registrar</CardTitle>
                       <CardDescription>
-                        Una fila por producto activo con su presentación de compra. Completa cantidad, lote, vencimiento y costo; esos datos son necesarios para la trazabilidad sanitaria.
+                        Busca productos con presentación de compra, incluso si aún están inactivos. Completa cantidad, lote, vencimiento y costo. Los inactivos seguirán sin poder venderse hasta configurar su precio y activarlos.
                       </CardDescription>
                       <div className="grid gap-2 pt-2 sm:flex sm:flex-wrap">
                         <Button

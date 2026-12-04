@@ -773,6 +773,8 @@ export async function getTurnStartOptions(
 
 export type FinalizeTurnPayload = {
   turnoId: string
+  /** Sucursal de un turno ajeno que un responsable finaliza excepcionalmente. */
+  sucursalId?: string
   /**
    * Efectivo que el cajero declara que deja en la caja al finalizar SU turno.
    * Obligatorio en la finalización normal; se omite en la finalización
@@ -852,7 +854,8 @@ async function persistTurnDigitalSummary(
 
 export async function finalizeTurn(request: FastifyRequest, payload: FinalizeTurnPayload) {
   await requirePermission(request, 'caja.manage')
-  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
+  const auth = await requireBranchAuthContext(request)
+  const { userId, branchId, companyId } = auth
 
   const turnoId = payload.turnoId?.trim()
   if (!turnoId) {
@@ -860,6 +863,15 @@ export async function finalizeTurn(request: FastifyRequest, payload: FinalizeTur
   }
 
   const observaciones = toOptionalString(payload.observaciones)
+  const targetBranchId = payload.sucursalId?.trim() || branchId
+  if (targetBranchId !== branchId) {
+    await requirePermission(request, 'caja.cierre.manage')
+    await requireCanValidateCashTurns(request)
+    const authorizedBranchIds = await getSupervisionBranchIds(auth, 'operate')
+    if (!authorizedBranchIds.includes(targetBranchId)) {
+      throw createHttpError(403, 'No tienes acceso para gestionar turnos de esta sucursal.', 'SUCURSAL_FUERA_DE_ALCANCE')
+    }
+  }
 
   const updated = await runSerializableTx(async (tx) => {
     const turno = await tx.turnoCaja.findFirst({
@@ -872,7 +884,7 @@ export async function finalizeTurn(request: FastifyRequest, payload: FinalizeTur
           caja: {
             deletedAt: null,
             estado: 'ACTIVA',
-            sucursalId: branchId,
+            sucursalId: targetBranchId,
             sucursal: {
               empresaId: companyId,
             },
@@ -1374,16 +1386,14 @@ export async function recordDigitalSummaryAdjustmentForReverseMovement(
  * consultan las sucursales activas de su empresa y operan en las que tengan asignadas.
  */
 async function getSupervisionBranchIds(
-  { userId, companyId, branchId, roles }: PlatformAuthContext,
-  mode: 'read' | 'operate',
+  { userId, companyId, roles }: PlatformAuthContext,
+  _mode: 'read' | 'operate',
 ): Promise<string[]> {
   const isCompanyAdmin = roles.some(
     (role) => role === 'ADMIN_BOTICA' || role === 'ADMIN_SERVICIO_TECNICO' ||
       role === 'ADMIN_EMPRESA' || role === 'ADMIN',
   )
-  if (!isCompanyAdmin) return [branchId]
-
-  if (mode === 'read') {
+  if (isCompanyAdmin) {
     const branches = await prisma.sucursal.findMany({
       where: { empresaId: companyId, activo: true, deletedAt: null },
       select: { id: true },

@@ -1,6 +1,6 @@
 import type { PaymentMethodCode } from '@/types/cashier'
 
-export type PaymentCategory = 'CASH' | 'DIGITAL' | 'CARD'
+export type PaymentCategory = 'CASH' | 'DIGITAL' | 'CARD' | 'WALLET'
 
 export type DigitalSubmethod = 'YAPE' | 'PLIN' | 'BANK_TRANSFER'
 
@@ -23,9 +23,10 @@ const CATEGORY_LABEL: Record<PaymentCategory, string> = {
   CASH: 'Efectivo',
   DIGITAL: 'Digital',
   CARD: 'Tarjeta',
+  WALLET: 'Saldo a favor',
 }
 
-const CATEGORY_ORDER: PaymentCategory[] = ['CASH', 'DIGITAL', 'CARD']
+const CATEGORY_ORDER: PaymentCategory[] = ['CASH', 'DIGITAL', 'CARD', 'WALLET']
 
 const DIGITAL_SUBMETHOD_ORDER: Array<{ code: PaymentMethodCode; label: string }> = [
   { code: 'YAPE', label: 'Yape' },
@@ -40,6 +41,7 @@ const METHOD_TO_CATEGORY: Record<string, ClassifiedPaymentMethod> = {
   PLIN: { category: 'DIGITAL', digitalSubmethod: 'PLIN' },
   TRANSFERENCIA: { category: 'DIGITAL', digitalSubmethod: 'BANK_TRANSFER' },
   OTRO: { category: 'CASH', digitalSubmethod: null },
+  SALDO_CLIENTE: { category: 'WALLET', digitalSubmethod: null },
 }
 
 export function classifyPaymentMethod(code: string | null | undefined): ClassifiedPaymentMethod {
@@ -74,6 +76,8 @@ export function labelForMethodCode(code: string | null | undefined): string {
       return 'Tarjeta'
     case 'OTRO':
       return 'Otro'
+    case 'SALDO_CLIENTE':
+      return 'Saldo a favor'
     default:
       return code
   }
@@ -115,6 +119,7 @@ export function buildPaymentCategoryGroups<T extends object>(
     CASH: [],
     DIGITAL: [],
     CARD: [],
+    WALLET: [],
   }
   for (const item of items) {
     const classification = classifyFn

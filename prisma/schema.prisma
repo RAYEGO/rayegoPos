@@ -1391,11 +1391,13 @@ model Cliente {
   permitirCredito Boolean                 @default(false) @map("permitir_credito")
   limiteCredito   Decimal                 @default(0) @map("limite_credito") @db.Decimal(14, 2)
   saldoPendiente  Decimal                 @default(0) @map("saldo_pendiente") @db.Decimal(14, 2)
+  saldoPrepago    Decimal                 @default(0) @map("saldo_prepago") @db.Decimal(14, 2)
   empresaId       String                  @map("empresa_id") @db.Uuid
   createdBy       Usuario?                @relation("ClienteCreatedBy", fields: [createdById], references: [id])
   empresa         Empresa                 @relation(fields: [empresaId], references: [id])
   updatedBy       Usuario?                @relation("ClienteUpdatedBy", fields: [updatedById], references: [id])
   ventas          Venta[]
+  movimientosSaldoPrepago SaldoPrepagoMovimiento[]
   equipos         ClienteEquipo[]
   ordenesServicio OrdenServicio[]
 
@@ -1453,6 +1455,7 @@ model Venta {
   notasCredito          XmlPeruNotaCredito[]
   detalles             DetalleVenta[]
   pagos                VentaPago[]
+  movimientosSaldoPrepago SaldoPrepagoMovimiento[]
   cambiosVenta         CambioVenta[]   @relation("CambioVentaOriginal")
   aperturaCaja         AperturaCaja?   @relation(fields: [aperturaCajaId], references: [id])
   cliente              Cliente?        @relation(fields: [clienteId], references: [id])
@@ -1692,6 +1695,7 @@ model FormaPago {
   updatedBy            Usuario?                  @relation("FormaPagoUpdatedBy", fields: [updatedById], references: [id])
   movimientosCaja      MovimientoCaja[]
   ventaPagos           VentaPago[]
+  movimientosSaldoPrepago SaldoPrepagoMovimiento[]
   ordenesServicioPagos OrdenServicioPago[]
 
   @@index([activo, orden])
@@ -1723,6 +1727,30 @@ model VentaPago {
   @@index([formaPagoId])
   @@index([deletedAt])
   @@map("venta_pagos")
+}
+
+/// Libro independiente del saldo prepago de clientes.
+model SaldoPrepagoMovimiento {
+  id           String                         @id @default(uuid()) @db.Uuid
+  clienteId    String                         @map("cliente_id") @db.Uuid
+  sucursalId   String                         @map("sucursal_id") @db.Uuid
+  empresaId    String                         @map("empresa_id") @db.Uuid
+  formaPagoId  String?                        @map("forma_pago_id") @db.Uuid
+  ventaId      String?                        @map("venta_id") @db.Uuid
+  usuarioId    String                         @map("usuario_id") @db.Uuid
+  tipo         TipoMovimientoSaldoPrepago
+  monto        Decimal                        @db.Decimal(14, 2)
+  saldoDespues Decimal                        @map("saldo_despues") @db.Decimal(14, 2)
+  referencia   String?                        @db.VarChar(120)
+  observaciones String?                       @db.VarChar(255)
+  createdAt    DateTime                       @default(now()) @map("created_at")
+  cliente      Cliente                        @relation(fields: [clienteId], references: [id])
+  venta        Venta?                         @relation(fields: [ventaId], references: [id])
+  formaPago    FormaPago?                     @relation(fields: [formaPagoId], references: [id])
+
+  @@index([clienteId, createdAt])
+  @@index([empresaId, sucursalId, createdAt])
+  @@map("saldo_prepago_movimientos")
 }
 
 /// Módulo: Caja
@@ -2480,6 +2508,14 @@ enum CodigoFormaPago {
   PLIN
   TRANSFERENCIA
   OTRO
+  SALDO_CLIENTE
+}
+
+enum TipoMovimientoSaldoPrepago {
+  RECARGA
+  CONSUMO
+  DEVOLUCION
+  AJUSTE
 }
 
 /// Clasificación de impuestos configurables.

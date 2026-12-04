@@ -9,6 +9,7 @@ import {
   getCustomersDashboard,
   lookupDocumentByNumber,
   registerCustomerPayment,
+  rechargeCustomerWallet,
   updateCustomer,
 } from '../modules/customers/customers.service.js'
 
@@ -64,6 +65,13 @@ const registerCustomerPaymentSchema = z.object({
   observaciones: z.string().max(255).trim().optional().nullable(),
 })
 
+const rechargeCustomerWalletSchema = z.object({
+  monto: z.number().min(0.01, 'El monto debe ser mayor a 0.'),
+  formaPagoId: z.string().uuid('Selecciona un medio de pago.'),
+  referenciaExterna: z.string().max(120).trim().optional().nullable(),
+  observaciones: z.string().max(255).trim().optional().nullable(),
+})
+
 export default async function customersRoutes(app: FastifyInstance) {
   app.get('/lookup-document', async (request) => {
     const query = lookupDocumentQuerySchema.parse(request.query)
@@ -105,5 +113,11 @@ export default async function customersRoutes(app: FastifyInstance) {
     const params = z.object({ id: z.string().uuid() }).parse(request.params)
     const body = registerCustomerPaymentSchema.parse(request.body)
     return registerCustomerPayment(params.id, body, request)
+  })
+
+  app.post('/:id/wallet/topups', async (request) => {
+    const params = z.object({ id: z.string().uuid() }).parse(request.params)
+    const body = rechargeCustomerWalletSchema.parse(request.body)
+    return rechargeCustomerWallet(params.id, body, request)
   })
 }

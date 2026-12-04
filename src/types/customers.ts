@@ -41,6 +41,7 @@ export type CustomerItem = {
   permitirCredito: boolean
   limiteCredito: number
   saldoPendiente: number
+  saldoPrepago: number
   ubigeo: string | null
   fechaNacimiento: string | null
   activo: boolean
@@ -106,6 +107,7 @@ export type CustomerAccountStatementResponse = {
     creditLimit: number
     outstandingAmount: number
     availableCredit: number
+    prepaidBalance: number
   }
   totals: {
     totalPurchased: number
@@ -117,7 +119,7 @@ export type CustomerAccountStatementResponse = {
       id: string
       name: string
       code: string
-      category: 'CASH' | 'DIGITAL' | 'CARD'
+      category: 'CASH' | 'DIGITAL' | 'CARD' | 'WALLET'
       digitalSubmethod?: 'YAPE' | 'PLIN' | 'BANK_TRANSFER'
       requiresReference: boolean
       allowsChange: boolean
@@ -142,6 +144,18 @@ export type CustomerAccountStatementResponse = {
     paymentMethodCode: string | null
     reference: string | null
   }>
+  walletMovements: Array<{
+    id: string
+    createdAt: string
+    type: 'RECARGA' | 'CONSUMO' | 'DEVOLUCION' | 'AJUSTE'
+    amount: number
+    balanceAfter: number
+    branchId: string
+    reference: string | null
+    notes: string | null
+    paymentMethodName: string | null
+    paymentMethodCode: string | null
+  }>
 }
 
 export type RegisterCustomerPaymentPayload = {
@@ -159,4 +173,12 @@ export type RegisterCustomerPaymentResponse = {
   }>
   newBalance: number
   totalPaid: number
+}
+
+export type RechargeCustomerWalletPayload = RegisterCustomerPaymentPayload
+
+export type RechargeCustomerWalletResponse = {
+  customerId: string
+  amount: number
+  newBalance: number
 }

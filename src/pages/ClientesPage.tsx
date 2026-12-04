@@ -337,6 +337,8 @@ export function ClientesPage() {
   const [isDeleting, setIsDeleting] = useState(false)
   const [isPaymentDialogOpen, setIsPaymentDialogOpen] = useState(false)
   const [isPaymentSubmitting, setIsPaymentSubmitting] = useState(false)
+  const [isWalletDialogOpen, setIsWalletDialogOpen] = useState(false)
+  const [isWalletSubmitting, setIsWalletSubmitting] = useState(false)
   const paymentAmountInputRef = useRef<HTMLInputElement | null>(null)
 
   // ================ RayegoTech: tabs RT por cliente ================
@@ -357,6 +359,11 @@ export function ClientesPage() {
       referenciaExterna: null,
       observaciones: null,
     },
+  })
+
+  const walletForm = useForm<CustomerPaymentFormValues>({
+    resolver: zodResolver(customerPaymentSchema),
+    defaultValues: { monto: 0, formaPagoId: '', referenciaExterna: null, observaciones: null },
   })
 
   const selectedCustomer = useMemo(() => {
@@ -789,6 +796,39 @@ export function ClientesPage() {
       toast.error(getApiErrorMessage(nextError))
     } finally {
       setIsPaymentSubmitting(false)
+    }
+  }
+
+  function openWalletDialog() {
+    walletForm.reset({ monto: 0, formaPagoId: '', referenciaExterna: null, observaciones: null })
+    setIsWalletDialogOpen(true)
+  }
+
+  async function handleSubmitWalletRecharge() {
+    if (!selectedCustomerId || !accessToken) return
+    const valid = await walletForm.trigger()
+    if (!valid) return
+    const values = walletForm.getValues()
+    setIsWalletSubmitting(true)
+    try {
+      const response = await customersService.rechargeWallet(accessToken, selectedCustomerId, {
+        monto: Number(values.monto.toFixed(2)),
+        formaPagoId: values.formaPagoId,
+        referenciaExterna: values.referenciaExterna?.trim() || null,
+        observaciones: values.observaciones?.trim() || null,
+      })
+      toast.success(`Recarga de ${formatCurrency(response.amount)} registrada. Saldo a favor: ${formatCurrency(response.newBalance)}.`)
+      setIsWalletDialogOpen(false)
+      walletForm.reset({ monto: 0, formaPagoId: '', referenciaExterna: null, observaciones: null })
+      await Promise.all([loadAccountStatement(selectedCustomerId), loadDashboard()])
+    } catch (nextError) {
+      if (nextError instanceof ApiError && nextError.status === 401) {
+        await handleUnauthorized()
+        return
+      }
+      toast.error(getApiErrorMessage(nextError))
+    } finally {
+      setIsWalletSubmitting(false)
     }
   }
 
@@ -1391,6 +1431,29 @@ export function ClientesPage() {
                 </Card>
               </div>
 
+              <Card className="border-emerald-200 p-4 dark:border-emerald-900">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <span className="rounded-lg bg-emerald-100 p-2 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
+                      <Wallet className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <p className="text-sm font-medium">Saldo a favor (prepago)</p>
+                      <p className="mt-1 text-xs text-muted-foreground">El cliente puede usarlo en próximas compras. Se mantiene separado de su crédito.</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <p className="text-xl font-semibold text-emerald-700 dark:text-emerald-300">
+                      {formatCurrency(accountStatement.summary.prepaidBalance)}
+                    </p>
+                    <Button type="button" variant="success" onClick={openWalletDialog} disabled={accountStatementLoading}>
+                      <Plus className="mr-1.5 h-4 w-4" /> Recargar saldo
+                    </Button>
+                  </div>
+                </div>
+                <p className="mt-3 text-xs text-muted-foreground">La recarga se registra como ingreso en el turno de caja activo.</p>
+              </Card>
+
               <div className="flex justify-end">
                 <Button
                   type="button"
@@ -1459,6 +1522,44 @@ export function ClientesPage() {
                             No existen movimientos para este cliente.
                           </TableCell>
                         </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <div className="border-b px-4 py-3">
+                  <CardTitle className="text-base">Movimientos del saldo a favor</CardTitle>
+                  <CardDescription>Recargas, consumos y devoluciones del saldo prepago.</CardDescription>
+                </div>
+                <CardContent className="p-0">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Fecha</TableHead>
+                        <TableHead>Movimiento</TableHead>
+                        <TableHead>Medio</TableHead>
+                        <TableHead className="text-right">Importe</TableHead>
+                        <TableHead className="text-right">Saldo</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {accountStatement.walletMovements.length ? accountStatement.walletMovements.map((movement) => (
+                        <TableRow key={movement.id}>
+                          <TableCell className="text-muted-foreground">{formatDateTime(movement.createdAt)}</TableCell>
+                          <TableCell>
+                            <span className="font-medium">{{ RECARGA: 'Recarga', CONSUMO: 'Compra', DEVOLUCION: 'Devolución', AJUSTE: 'Ajuste' }[movement.type]}</span>
+                            {movement.reference ? <span className="block text-xs text-muted-foreground">{movement.reference}</span> : null}
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">{movement.paymentMethodName ?? 'Saldo a favor'}</TableCell>
+                          <TableCell className={'text-right font-medium ' + (movement.amount < 0 ? 'text-rose-600' : 'text-emerald-700 dark:text-emerald-300')}>
+                            {movement.amount > 0 ? '+' : ''}{formatCurrency(movement.amount)}
+                          </TableCell>
+                          <TableCell className="text-right font-medium">{formatCurrency(movement.balanceAfter)}</TableCell>
+                        </TableRow>
+                      )) : (
+                        <TableRow><TableCell colSpan={5} className="py-8 text-center text-sm text-muted-foreground">Aún no hay movimientos de saldo prepago.</TableCell></TableRow>
                       )}
                     </TableBody>
                   </Table>
@@ -2113,6 +2214,48 @@ export function ClientesPage() {
                 ) : (
                   'Registrar pago'
                 )}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isWalletDialogOpen} onOpenChange={(open) => {
+        setIsWalletDialogOpen(open)
+        if (!open) walletForm.reset({ monto: 0, formaPagoId: '', referenciaExterna: null, observaciones: null })
+      }}>
+        <DialogContent className="flex max-h-[calc(100vh-40px)] flex-col gap-0 overflow-hidden !p-0 sm:max-w-[540px]">
+          <DialogHeader className="flex-shrink-0 border-b bg-popover px-6 py-4">
+            <DialogTitle>Recargar saldo a favor</DialogTitle>
+            <DialogDescription>El importe se suma al saldo prepago del cliente y se registra como ingreso en tu turno activo.</DialogDescription>
+          </DialogHeader>
+          <form className="flex min-h-0 flex-1 flex-col" onSubmit={(event) => { event.preventDefault(); void handleSubmitWalletRecharge() }}>
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+              <div className="rounded-lg border bg-muted/30 p-3 text-sm">
+                <span className="text-muted-foreground">Saldo actual: </span>
+                <strong>{formatCurrency(accountStatement?.summary.prepaidBalance ?? 0)}</strong>
+              </div>
+              <Controller control={walletForm.control} name="formaPagoId" render={({ field, fieldState }) => (
+                <PaymentMethodButtons value={field.value} onChange={field.onChange} methods={accountStatement?.options.paymentMethods ?? []} disabled={isWalletSubmitting} error={fieldState.error?.message} />
+              )} />
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Monto recibido <span className="text-rose-600">*</span></label>
+                <Input type="number" inputMode="decimal" min="0.01" step="0.01" disabled={!walletForm.watch('formaPagoId') || isWalletSubmitting} {...walletForm.register('monto', { valueAsNumber: true })} />
+                {walletForm.formState.errors.monto?.message ? <p className="text-xs text-rose-600">{walletForm.formState.errors.monto.message}</p> : null}
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Referencia (opcional)</label>
+                <Controller control={walletForm.control} name="referenciaExterna" render={({ field }) => <Input value={field.value ?? ''} onChange={(event) => field.onChange(event.target.value || null)} placeholder="Código de operación o voucher" />} />
+              </div>
+              <div className="space-y-2">
+                <label className="text-sm font-medium">Observaciones (opcional)</label>
+                <Controller control={walletForm.control} name="observaciones" render={({ field }) => <Textarea value={field.value ?? ''} onChange={(event) => field.onChange(event.target.value || null)} rows={2} placeholder="Detalle interno de la recarga" />} />
+              </div>
+            </div>
+            <DialogFooter className="flex-shrink-0 gap-2 border-t bg-popover px-6 py-4">
+              <Button type="button" variant="outline" disabled={isWalletSubmitting} onClick={() => setIsWalletDialogOpen(false)}>Cancelar</Button>
+              <Button type="submit" variant="success" disabled={isWalletSubmitting || !walletForm.watch('formaPagoId')}>
+                {isWalletSubmitting ? <><Loader className="mr-2 h-4 w-4" />Registrando...</> : 'Registrar recarga'}
               </Button>
             </DialogFooter>
           </form>

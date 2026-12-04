@@ -111,7 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logoutRef = useRef<(reason?: string) => Promise<void>>(async () => {})
 
-  const logout = useCallback(async (reason?: string) => {
+  const logout = useCallback(async () => {
     try {
       await authService.logout(session)
     } catch (error) {

@@ -22,6 +22,7 @@ import {
   ShoppingBasket,
   ShoppingCart,
   Smartphone,
+  Wallet,
   Trash2,
   MoreVertical,
   History,
@@ -230,12 +231,19 @@ const saleCheckoutSchema = z.object({
   payments: z
     .array(
       z.object({
-        formaPagoId: z.string().uuid('Selecciona un medio de pago.'),
+        formaPagoId: z.union([z.string().uuid('Selecciona un medio de pago.'), z.literal('')]),
         monto: z.number().min(0, 'El monto no puede ser negativo.'),
         referenciaExterna: z.string().max(120, 'Máximo 120 caracteres.').optional(),
         observaciones: z.string().max(255, 'Máximo 255 caracteres.').optional(),
       }),
-    ),
+    )
+    .superRefine((payments, ctx) => {
+      payments.forEach((payment, index) => {
+        if (payment.monto > 0 && !payment.formaPagoId) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Selecciona un medio de pago.', path: [index, 'formaPagoId'] })
+        }
+      })
+    }),
 })
 
 type SaleCheckoutFormValues = z.infer<typeof saleCheckoutSchema>
@@ -243,22 +251,19 @@ type SaleCheckoutFormValues = z.infer<typeof saleCheckoutSchema>
 function getCheckoutPaymentError(
   payments: SaleCheckoutFormValues['payments'],
   availableMethods: SalesDashboardResponse['options']['paymentMethods'],
-  total: number,
   allowsCreditWithoutPayment: boolean,
+  walletAmount = 0,
 ) {
-  if (!payments.length) {
+  const activePayments = payments.filter((payment) => Number.isFinite(payment.monto) && payment.monto > 0)
+  if (!activePayments.length && walletAmount <= 0) {
     return allowsCreditWithoutPayment ? null : 'Agrega un pago y selecciona su medio.'
   }
 
-  const hasMissingMethod = payments.some(
+  const hasMissingMethod = activePayments.some(
     (payment) => !availableMethods.some((method) => method.id === payment.formaPagoId),
   )
   if (hasMissingMethod) {
     return 'Selecciona un medio para cada pago.'
-  }
-
-  if (total > 0 && payments.some((payment) => !Number.isFinite(payment.monto) || payment.monto <= 0)) {
-    return 'Ingresa un monto mayor a cero en cada pago.'
   }
 
   return null
@@ -724,6 +729,7 @@ export function VentasPage() {
   const [customerRegisterOpen, setCustomerRegisterOpen] = useState(false)
   const [customerRegisterInitialValues, setCustomerRegisterInitialValues] = useState<Partial<CustomerFormValues> | null>(null)
   const [recentlyCreatedCustomers, setRecentlyCreatedCustomers] = useState<Array<SalesDashboardResponse['options']['customers'][number]>>([])
+  const [walletAmount, setWalletAmount] = useState(0)
   const [tiposPersona, setTiposPersona] = useState<string[]>(['NATURAL', 'JURIDICA'])
   const [tiposDocumento, setTiposDocumento] = useState<string[]>(['DNI', 'RUC', 'CE', 'PASAPORTE', 'OTRO'])
 
@@ -967,6 +973,7 @@ export function VentasPage() {
     if (cartItems.length === 0) {
       setIsCartPanelOpen(false)
       replacePayments([emptyCheckoutPayment])
+      setWalletAmount(0)
       checkoutForm.setValue('tipoComprobante', defaultCheckoutFormValues.tipoComprobante)
       setExpandedPaymentNotes({})
     }
@@ -985,18 +992,10 @@ export function VentasPage() {
     0,
   )
 
+  const walletPaymentMethod = options.paymentMethods.find((method) => method.code === 'SALDO_CLIENTE')
+
   const selectedPaymentMethods = watchedPayments.map((payment) =>
     options.paymentMethods.find((method) => method.id === payment?.formaPagoId),
-  )
-
-  const estimatedChange =
-    watchedPayments.length === 1 && selectedPaymentMethods[0]?.allowsChange
-      ? Math.max(0, watchedPaymentTotal - cartMetrics.total)
-      : 0
-
-  const estimatedOutstanding = Math.max(
-    0,
-    cartMetrics.total - Math.min(cartMetrics.total, watchedPaymentTotal),
   )
 
   const selectedCustomer = useMemo(
@@ -1006,6 +1005,18 @@ export function VentasPage() {
         : options.customers.find((customer) => customer.id === watchedCustomerId) ?? null,
     [options.customers, watchedCustomerId],
   )
+
+  useEffect(() => {
+    setWalletAmount(0)
+  }, [watchedCustomerId])
+
+  const walletAmountApplied = Math.min(walletAmount, selectedCustomer?.saldoPrepago ?? 0, cartMetrics.total)
+  const totalPaidIncludingWallet = watchedPaymentTotal + walletAmountApplied
+  const estimatedOutstanding = Math.max(0, cartMetrics.total - Math.min(cartMetrics.total, totalPaidIncludingWallet))
+  const estimatedChange =
+    walletAmountApplied <= 0 && watchedPayments.length === 1 && selectedPaymentMethods[0]?.allowsChange
+      ? Math.max(0, watchedPaymentTotal - cartMetrics.total)
+      : 0
 
   const selectedFiscalDocumentType =
     selectedCustomerSnapshot?.tipoDocumento ??
@@ -1109,11 +1120,22 @@ export function VentasPage() {
     }
   }, [accessToken, customerSearchClean, foundCustomer, detectedCustomerDocType, handleUnauthorized])
 
-  function openRegisterManualFromLookup() {
-    const tipoDoc = detectedCustomerDocType || resolvedCustomerDocType || ''
+  function openRegisterManualFromLookup(customer?: CustomerLookupApiPeruPayload) {
+    const tipoDoc = customer?.tipoDocumento ?? detectedCustomerDocType ?? resolvedCustomerDocType ?? ''
+    const tipoPersona = customer?.tipoPersona ?? 'NATURAL'
+    const apiNaturalName = customer
+      ? [customer.nombres, customer.apellidoPaterno, customer.apellidoMaterno ?? customer.apellidos]
+          .filter(Boolean)
+          .join(' ')
+      : ''
     const initial: Partial<CustomerFormValues> = {
+      tipoPersona,
       tipoDocumento: tipoDoc,
-      numeroDocumento: customerSearchClean,
+      numeroDocumento: customer?.numeroDocumento ?? customerSearchClean,
+      nombres: tipoPersona === 'NATURAL' ? apiNaturalName : '',
+      apellidos: '',
+      razonSocial: tipoPersona === 'JURIDICA' ? customer?.razonSocial ?? '' : '',
+      direccion: customer?.direccion ?? '',
     }
     setCustomerRegisterInitialValues(initial)
     setCustomerRegisterOpen(true)
@@ -1158,13 +1180,13 @@ export function VentasPage() {
       : 0
 
   const requiresFullPayment = watchedCustomerId === 'SHOWROOM' || !customerAllowsCredit
-  const allowsCreditWithoutPayment = customerAllowsCredit && cartMetrics.total <= availableCreditAmount
+  const allowsCreditWithoutPayment = customerAllowsCredit && estimatedOutstanding <= availableCreditAmount
 
   const paymentEntryError = getCheckoutPaymentError(
     watchedPayments,
     options.paymentMethods,
-    cartMetrics.total,
     allowsCreditWithoutPayment,
+    walletAmountApplied,
   )
 
   const paymentBalanceError =
@@ -1176,7 +1198,12 @@ export function VentasPage() {
         ? 'El saldo pendiente supera el límite de crédito disponible del cliente.'
         : null
 
-  const paymentBlockingMessage = paymentEntryError ?? paymentBalanceError
+  const walletOverpaymentError =
+    walletAmountApplied > 0 && totalPaidIncludingWallet > cartMetrics.total + 0.001
+      ? 'Los pagos y el saldo a favor superan el total. Reduce el monto del pago.'
+      : null
+
+  const paymentBlockingMessage = paymentEntryError ?? walletOverpaymentError ?? paymentBalanceError
 
   function syncCartWithProduct(
     current: LocalCartItemProductoRegistrado,
@@ -1551,7 +1578,11 @@ export function VentasPage() {
       (sum, payment) =>
         sum + (Number.isFinite(payment.monto) && payment.monto > 0 ? payment.monto : 0),
       0,
-    )
+    ) + walletAmountApplied
+    if (walletAmountApplied > 0 && paidAmount > cartMetrics.total + 0.001) {
+      toast.error('Los pagos y el saldo a favor no pueden superar el total de la venta.')
+      return
+    }
     const outstandingAmount = Math.max(
       0,
       cartMetrics.total - Math.min(cartMetrics.total, paidAmount),
@@ -1572,8 +1603,8 @@ export function VentasPage() {
     const paymentError = getCheckoutPaymentError(
       values.payments,
       options.paymentMethods,
-      cartMetrics.total,
-      customerAllowsCredit && cartMetrics.total <= availableCreditAmount,
+      customerAllowsCredit && Math.max(0, cartMetrics.total - walletAmountApplied) <= availableCreditAmount,
+      walletAmountApplied,
     )
     if (paymentError) {
       toast.error(paymentError)
@@ -1591,6 +1622,15 @@ export function VentasPage() {
 
     if (!isShowroom && customerAllowsCredit && outstandingAmount > availableCreditAmount) {
       toast.error('El saldo pendiente supera el límite de crédito disponible del cliente.')
+      return
+    }
+
+    if (walletAmount > 0 && (!selectedCustomer || !walletPaymentMethod)) {
+      toast.error('El saldo a favor requiere un cliente registrado y su medio de pago configurado.')
+      return
+    }
+    if (walletAmount > 0 && walletAmount > Math.min(selectedCustomer?.saldoPrepago ?? 0, cartMetrics.total) + 0.001) {
+      toast.error('El saldo a favor no puede superar el saldo disponible ni el total de la venta.')
       return
     }
 
@@ -1639,9 +1679,10 @@ export function VentasPage() {
           porcentajeImpuesto: item.porcentajeImpuesto,
         } as const
       }),
-      payments: values.payments.flatMap((payment) => {
+      payments: [
+        ...values.payments.flatMap((payment) => {
         const amount = Number.isFinite(payment.monto) ? payment.monto : 0
-        if (amount <= 0) return []
+        if (amount <= 0 || !payment.formaPagoId) return []
         const reference = payment.referenciaExterna?.trim()
         return [
           {
@@ -1651,7 +1692,11 @@ export function VentasPage() {
             observaciones: payment.observaciones,
           },
         ]
-      }),
+        }),
+        ...(walletAmountApplied > 0 && walletPaymentMethod
+          ? [{ formaPagoId: walletPaymentMethod.id, monto: walletAmountApplied, observaciones: 'Aplicación de saldo a favor del cliente.' }]
+          : []),
+      ],
     }
 
     // Etapa 4: idempotencia de emisión. La clave es aleatoria (no derivada del
@@ -1694,6 +1739,7 @@ export function VentasPage() {
       setIsCartPanelOpen(false)
       setExpandedCartDiscounts({})
       setSelectedCustomerSnapshot(null)
+      setWalletAmount(0)
       checkoutForm.reset(defaultCheckoutFormValues)
       await loadDashboard()
     } catch (nextError) {
@@ -3005,7 +3051,17 @@ export function VentasPage() {
                                       className="h-8 gap-1.5 px-2.5 text-xs"
                                       onClick={() => selectCustomerSnapshot(customerLookupResult.cliente)}
                                     >
-                                      Seleccionar
+                                      Usar en esta venta
+                                    </Button>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 gap-1.5 px-2.5 text-xs"
+                                      onClick={() => openRegisterManualFromLookup(customerLookupResult.cliente)}
+                                    >
+                                      <UserPlus className="h-3.5 w-3.5" />
+                                      Registrar cliente
                                     </Button>
                                   </div>
                                 </div>
@@ -3045,7 +3101,7 @@ export function VentasPage() {
                                       size="sm"
                                       variant="primary"
                                       className="h-8 gap-1.5 px-2.5 text-xs"
-                                      onClick={openRegisterManualFromLookup}
+                                      onClick={() => openRegisterManualFromLookup()}
                                     >
                                       <UserPlus className="h-3.5 w-3.5" />
                                       Registrar cliente
@@ -3188,7 +3244,7 @@ export function VentasPage() {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <p className="font-medium text-foreground">Pagos</p>
                     <div className="flex flex-wrap gap-2">
-                      {allowsCreditWithoutPayment && paymentFields.length > 0 ? (
+                  {allowsCreditWithoutPayment && paymentFields.length > 0 ? (
                         <Button
                           type="button"
                           variant="outline"
@@ -3214,9 +3270,47 @@ export function VentasPage() {
                     </div>
                   </div>
 
+                  {selectedCustomer && selectedCustomer.saldoPrepago > 0 ? (
+                    <div className="mt-3 rounded-xl border border-violet-300 bg-violet-50/70 p-3 dark:border-violet-800 dark:bg-violet-950/30">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                          <Wallet className="h-4 w-4 text-violet-600 dark:text-violet-300" />
+                          Saldo a favor disponible: {formatCurrency(selectedCustomer.saldoPrepago)}
+                        </div>
+                        <Button
+                          type="button"
+                          variant={walletAmountApplied > 0 ? 'secondary' : 'outline'}
+                          size="sm"
+                          disabled={isSubmitting || !walletPaymentMethod}
+                          onClick={() => setWalletAmount((current) =>
+                            current > 0 ? 0 : Math.min(selectedCustomer.saldoPrepago, cartMetrics.total),
+                          )}
+                        >
+                          {walletAmountApplied > 0 ? 'Quitar saldo' : 'Usar saldo'}
+                        </Button>
+                      </div>
+                      {walletAmountApplied > 0 ? (
+                        <div className="mt-2 grid gap-1.5 sm:max-w-xs">
+                          <Label htmlFor="sale-customer-wallet-amount">Monto de saldo a usar</Label>
+                          <Input
+                            id="sale-customer-wallet-amount"
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            max={Math.min(selectedCustomer.saldoPrepago, cartMetrics.total)}
+                            step="0.01"
+                            value={walletAmount}
+                            disabled={isSubmitting}
+                            onChange={(event) => setWalletAmount(Math.max(0, Number(event.target.value) || 0))}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   {allowsCreditWithoutPayment && paymentFields.length === 0 ? (
                     <p className="mt-3 text-sm text-muted-foreground">
-                      Crédito sin abono. El total quedará como saldo pendiente del cliente.
+                      El saldo restante quedará pendiente para el cliente.
                     </p>
                   ) : null}
 
@@ -3366,7 +3460,7 @@ export function VentasPage() {
                 <Card className="p-3">
                   <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-sm">
                     <p className="text-muted-foreground">
-                      Pagado <span className="font-medium text-foreground">{formatCurrency(watchedPaymentTotal)}</span>
+                      Pagado <span className="font-medium text-foreground">{formatCurrency(totalPaidIncludingWallet)}</span>
                     </p>
                     {estimatedChange > 0 ? (
                       <p className="text-emerald-700 dark:text-emerald-400">
@@ -3380,6 +3474,11 @@ export function VentasPage() {
                       <Badge variant="success">Pago completo</Badge>
                     )}
                   </div>
+                  {walletAmountApplied > 0 ? (
+                    <p className="mt-1 text-xs text-violet-700 dark:text-violet-300">
+                      Saldo a favor aplicado: {formatCurrency(walletAmountApplied)}
+                    </p>
+                  ) : null}
                   {paymentBlockingMessage ? (
                     <div className="mt-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
                       {paymentBlockingMessage}
@@ -3646,6 +3745,7 @@ export function VentasPage() {
             permitirCredito: item.permitirCredito,
             limiteCredito: item.limiteCredito,
             saldoPendiente: item.saldoPendiente,
+            saldoPrepago: item.saldoPrepago,
           }
           setRecentlyCreatedCustomers((prev) => [...prev, shaped])
           checkoutForm.setValue('clienteId', item.id, { shouldDirty: false })
