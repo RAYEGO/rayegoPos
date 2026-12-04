@@ -4,8 +4,10 @@ import {
   EstadoVenta,
   EstadoAperturaCaja,
   EstadoTurnoCaja,
+  CodigoFormaPago,
   AfectacionIgv,
   TipoMovimientoCaja,
+  TipoMovimientoSaldoPrepago,
   OperacionCaja,
   OrigenMovimientoInventario,
   Prisma,
@@ -856,6 +858,7 @@ export async function getSalesDashboard(
         permitirCredito: true,
         limiteCredito: true,
         saldoPendiente: true,
+        saldoPrepago: true,
       },
     }),
     prisma.formaPago.findMany({
@@ -1108,6 +1111,7 @@ export async function getSalesDashboard(
         permitirCredito: customer.permitirCredito,
         limiteCredito: decimalToNumber(customer.limiteCredito),
         saldoPendiente: decimalToNumber(customer.saldoPendiente),
+        saldoPrepago: decimalToNumber(customer.saldoPrepago),
       })),
       paymentMethods: paymentMethods.map((method) => {
         const classification = classifyPaymentMethod(method.codigo)
@@ -1698,7 +1702,24 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
     })
     const payments = paymentsAll
 
+    const walletPayments = payments.filter(
+      (payment) => payment.paymentMethod.codigo === CodigoFormaPago.SALDO_CLIENTE,
+    )
+    if (walletPayments.length > 1) {
+      throw createHttpError(400, 'Usa una sola línea de saldo a favor por venta.')
+    }
+    const walletAmount = Number(walletPayments.reduce((sum, payment) => sum + payment.amount, 0).toFixed(2))
+    if (walletAmount > 0 && (!payload.clienteId || !customer)) {
+      throw createHttpError(400, 'El saldo a favor solo se puede usar con un cliente registrado.')
+    }
+    if (walletAmount > 0 && customer && walletAmount > decimalToNumber(customer.saldoPrepago) + 0.0001) {
+      throw createHttpError(409, 'El saldo a favor disponible del cliente no alcanza para este pago.')
+    }
+
     const paidAmount = Number(payments.reduce((sum, payment) => sum + payment.amount, 0).toFixed(2))
+    if (walletAmount > 0 && paidAmount > totalAmount + 0.0001) {
+      throw createHttpError(400, 'Los pagos y el saldo a favor no pueden superar el total de la venta.')
+    }
     const balanceAmount = Number(Math.max(0, totalAmount - paidAmount).toFixed(2))
     const changeAmount = Number(Math.max(0, paidAmount - totalAmount).toFixed(2))
 
@@ -1737,6 +1758,31 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
           'El saldo pendiente supera el lÃ­mite de crÃ©dito disponible del cliente.',
         )
       }
+    }
+
+    let walletBalanceAfter: number | null = null
+    if (walletAmount > 0 && payload.clienteId) {
+      const debited = await tx.cliente.updateMany({
+        where: {
+          id: payload.clienteId,
+          empresaId: authCtx.companyId,
+          deletedAt: null,
+          activo: true,
+          saldoPrepago: { gte: toDecimal(walletAmount, 2) },
+        },
+        data: {
+          saldoPrepago: { decrement: toDecimal(walletAmount, 2) },
+          updatedById: userId,
+        },
+      })
+      if (debited.count !== 1) {
+        throw createHttpError(409, 'El saldo a favor cambió y ya no alcanza. Actualiza el cliente e inténtalo otra vez.')
+      }
+      const refreshedCustomer = await tx.cliente.findUnique({
+        where: { id: payload.clienteId },
+        select: { saldoPrepago: true },
+      })
+      walletBalanceAfter = decimalToNumber(refreshedCustomer?.saldoPrepago)
     }
 
     const lots = registeredProductItems.length > 0
@@ -1851,6 +1897,25 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       },
       include: saleInclude,
     })
+
+    if (walletAmount > 0 && payload.clienteId && walletBalanceAfter !== null) {
+      const walletPayment = walletPayments[0]
+      await tx.saldoPrepagoMovimiento.create({
+        data: {
+          clienteId: payload.clienteId,
+          empresaId: authCtx.companyId,
+          sucursalId: targetBranchId,
+          formaPagoId: walletPayment.formaPagoId,
+          ventaId: sale.id,
+          usuarioId: userId,
+          tipo: TipoMovimientoSaldoPrepago.CONSUMO,
+          monto: toDecimal(-walletAmount, 2),
+          saldoDespues: toDecimal(walletBalanceAfter, 2),
+          referencia: `Venta ${sale.id.slice(0, 8).toUpperCase()}`,
+          observaciones: 'Consumo de saldo prepago en venta.',
+        },
+      })
+    }
 
     if (balanceAmount > 0 && payload.clienteId && customer && customerAllowsCredit) {
       await tx.cliente.update({
@@ -1996,6 +2061,9 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
     // Create cash movements for each payment
     for (const [index, payment] of payments.entries()) {
       const ventaPago = sale.pagos[index] // get the created VentaPago
+      if (payment.paymentMethod.codigo === CodigoFormaPago.SALDO_CLIENTE) {
+        continue
+      }
       await tx.movimientoCaja.create({
         data: {
           aperturaCajaId: effectiveOpening.id,
@@ -2447,6 +2515,42 @@ export async function cancelSale(
     })
     if (claimed.count !== 1) {
       throw createHttpError(409, 'La venta ya fue anulada o cambiÃ³ durante la operaciÃ³n.')
+    }
+
+    // El saldo prepago no forma parte de la caja. Si se anula la venta,
+    // devolverlo al cliente en el mismo libro y transacciÃ³n evita perder saldo
+    // o duplicar la reposiciÃ³n ante reintentos.
+    const walletConsumptions = await tx.saldoPrepagoMovimiento.findMany({
+      where: {
+        ventaId: sale.id,
+        tipo: TipoMovimientoSaldoPrepago.CONSUMO,
+      },
+      orderBy: { createdAt: 'asc' },
+      select: { clienteId: true, formaPagoId: true, monto: true },
+    })
+    for (const consumption of walletConsumptions) {
+      const amount = Math.abs(decimalToNumber(consumption.monto))
+      if (amount <= 0) continue
+      const restoredCustomer = await tx.cliente.update({
+        where: { id: consumption.clienteId },
+        data: { saldoPrepago: { increment: toDecimal(amount, 2) }, updatedById: userId },
+        select: { saldoPrepago: true },
+      })
+      await tx.saldoPrepagoMovimiento.create({
+        data: {
+          clienteId: consumption.clienteId,
+          empresaId: companyId,
+          sucursalId: sale.sucursalId,
+          formaPagoId: consumption.formaPagoId,
+          ventaId: sale.id,
+          usuarioId: userId,
+          tipo: TipoMovimientoSaldoPrepago.DEVOLUCION,
+          monto: toDecimal(amount, 2),
+          saldoDespues: restoredCustomer.saldoPrepago,
+          referencia: `AnulaciÃ³n venta ${sale.id.slice(0, 8).toUpperCase()}`,
+          observaciones: 'DevoluciÃ³n de saldo prepago por anulaciÃ³n de venta.',
+        },
+      })
     }
 
     const saleOutstandingAmount = decimalToNumber(sale.saldoPendiente)

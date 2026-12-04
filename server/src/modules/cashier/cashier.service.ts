@@ -123,6 +123,57 @@ async function canSuperviseCashTurns(request: FastifyRequest): Promise<boolean> 
   )
 }
 
+async function resolveCashBranchScope(request: FastifyRequest, requestedBranchId?: string) {
+  const auth = await requireBranchAuthContext(request)
+  const isCompanyAdmin = auth.roles.some((role) =>
+    ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role),
+  )
+  const branchId = requestedBranchId ?? auth.branchId
+  const branch = await prisma.sucursal.findFirst({
+    where: { id: branchId, empresaId: auth.companyId, deletedAt: null, activo: true },
+    select: { id: true },
+  })
+  if (!branch) throw createHttpError(404, 'Sucursal no encontrada o inactiva.')
+  if (branchId !== auth.branchId && !isCompanyAdmin) {
+    const membership = await prisma.usuarioSucursal.findFirst({
+      where: { usuarioId: auth.userId, sucursalId: branchId, deletedAt: null, activo: true },
+      select: { id: true },
+    })
+    if (!membership) throw createHttpError(403, 'No tienes permisos para operar en esta sucursal.')
+  }
+  return { userId: auth.userId, companyId: auth.companyId, branchId }
+}
+
+async function getCashBranchOptions(request: FastifyRequest) {
+  const auth = await requireBranchAuthContext(request)
+  const isCompanyAdmin = auth.roles.some((role) =>
+    ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role),
+  )
+  const assigned = isCompanyAdmin
+    ? await prisma.sucursal.findMany({
+        where: { empresaId: auth.companyId, deletedAt: null, activo: true },
+        select: { id: true, nombre: true, codigo: true },
+        orderBy: { nombre: 'asc' },
+      })
+    : await prisma.usuarioSucursal.findMany({
+        where: {
+          usuarioId: auth.userId,
+          deletedAt: null,
+          activo: true,
+          sucursal: { empresaId: auth.companyId, deletedAt: null, activo: true },
+        },
+        select: { sucursal: { select: { id: true, nombre: true, codigo: true } } },
+      }).then((items) => items.map((item) => item.sucursal))
+  if (!assigned.some((branch) => branch.id === auth.branchId)) {
+    const current = await prisma.sucursal.findFirst({
+      where: { id: auth.branchId, empresaId: auth.companyId, deletedAt: null, activo: true },
+      select: { id: true, nombre: true, codigo: true },
+    })
+    if (current) assigned.push(current)
+  }
+  return assigned
+}
+
 /**
  * Aperturas donde el usuario autenticado tiene un turno ACTIVO. Es el único
  * modo en que un no supervisor accede a una apertura que no abrió él (relevo de
@@ -335,11 +386,7 @@ export async function getCashierDashboard(
   filters: CashierDashboardFilters,
   request: FastifyRequest,
 ) {
-  const { branchId, companyId, userId } = await requireBranchAuthContext(request)
-
-  if (filters.branchId && filters.branchId !== branchId) {
-    throw createHttpError(403, 'No tienes permisos para acceder a otra sucursal.')
-  }
+  const { branchId, companyId, userId } = await resolveCashBranchScope(request, filters.branchId)
 
   // Visibilidad del historial de aperturas. Quien supervisa turnos (ADMIN/
   // SUPERVISOR autorizado) ve todas las aperturas de la sucursal; un CAJERO solo
@@ -354,16 +401,13 @@ export async function getCashierDashboard(
 
   // Get options (branches, payment methods, etc.)
   // Las sucursales se acotan a la empresa autenticada para no exponer el resto del sistema.
-  const branches = await prisma.sucursal.findMany({
-    where: { deletedAt: null, activo: true, empresaId: companyId },
-    select: { id: true, nombre: true, codigo: true },
-    orderBy: { nombre: 'asc' },
-  })
+  const branches = await getCashBranchOptions(request)
 
   const paymentMethods = await prisma.formaPago.findMany({
     where: {
       deletedAt: null,
       activo: true,
+      codigo: { not: CodigoFormaPago.SALDO_CLIENTE },
     },
     select: {
       id: true,
@@ -519,6 +563,7 @@ export async function getCashierDashboard(
     where: {
       deletedAt: null,
       activo: true,
+      codigo: { not: CodigoFormaPago.SALDO_CLIENTE },
     },
   })
 
@@ -1210,13 +1255,14 @@ export async function closeCashDrawer(
   request: FastifyRequest,
   data: {
     openingId: string
+    branchId?: string
     countedAmount: number
     observations?: string
   },
 ) {
   await requirePermission(request, 'caja.cierre.manage')
   await requireCanCloseCashDrawer(request)
-  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
+  const { userId, branchId, companyId } = await resolveCashBranchScope(request, data.branchId)
 
   return runFundsTransaction(async (tx) => {
     const opening = await tx.aperturaCaja.findFirst({
@@ -1270,6 +1316,7 @@ export async function closeCashDrawer(
         where: {
           deletedAt: null,
           activo: true,
+          codigo: { not: CodigoFormaPago.SALDO_CLIENTE },
         },
         select: { id: true, codigo: true },
       })
@@ -1581,10 +1628,12 @@ export async function createCashMovement(
 
 type CashReconciliationPreviewQuery = {
   openingId: string
+  branchId?: string
 }
 
 type CashReconciliationPayload = {
   openingId: string
+  branchId?: string
   counted: Record<string, number>
   observations?: string
 }
@@ -1598,6 +1647,7 @@ async function buildExpectedByPaymentMethod(openingId: string, db: Prisma.Transa
     where: {
       deletedAt: null,
       activo: true,
+      codigo: { not: CodigoFormaPago.SALDO_CLIENTE },
     },
     select: {
       id: true,
@@ -1664,7 +1714,7 @@ export async function getCashReconciliationPreview(
   query: CashReconciliationPreviewQuery,
 ) {
   await requirePermission(request, 'caja.read')
-  const { branchId, companyId } = await requireBranchAuthContext(request)
+  const { branchId, companyId } = await resolveCashBranchScope(request, query.branchId)
 
   const opening = await prisma.aperturaCaja.findFirst({
     where: {
@@ -1793,7 +1843,7 @@ export async function saveCashReconciliation(
   // realiza; solo administradores y supervisores autorizados de la sucursal.
   await requirePermission(request, 'caja.cierre.manage')
   await requireCanCloseCashDrawer(request)
-  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
+  const { userId, branchId, companyId } = await resolveCashBranchScope(request, payload.branchId)
 
   const opening = await prisma.aperturaCaja.findFirst({
     where: {
@@ -1908,12 +1958,14 @@ export async function saveCashReconciliation(
 
 type CashCountPayload = {
   openingId: string
+  branchId?: string
   countedCashAmount: number
   observations?: string
 }
 
 type CashCountsQuery = {
   openingId: string
+  branchId?: string
 }
 
 export async function createCashCount(request: FastifyRequest, payload: CashCountPayload) {
@@ -1921,7 +1973,7 @@ export async function createCashCount(request: FastifyRequest, payload: CashCoun
   // realiza; solo administradores y supervisores autorizados de la sucursal.
   await requirePermission(request, 'caja.cierre.manage')
   await requireCanCloseCashDrawer(request)
-  const { userId, branchId, companyId } = await requireBranchAuthContext(request)
+  const { userId, branchId, companyId } = await resolveCashBranchScope(request, payload.branchId)
 
   const opening = await prisma.aperturaCaja.findFirst({
     where: {
@@ -1962,18 +2014,32 @@ export async function createCashCount(request: FastifyRequest, payload: CashCoun
     )
   }
 
-  const cashCount = await prisma.arqueoCaja.create({
-    data: {
-      aperturaCajaId: opening.id,
-      usuarioId: userId,
-      montoSistemaEfectivo: toDecimal(expectedCashAmount, 2),
-      montoDeclaradoEfectivo: toDecimal(countedCashAmount, 2),
-      diferenciaEfectivo: toDecimal(differenceCashAmount, 2),
-      observaciones: observations,
-      createdById: userId,
-      updatedById: userId,
-    },
-  })
+  const cashCount = await runSerializableTx(async (tx) => {
+    const existing = await tx.arqueoCaja.findFirst({
+      where: { aperturaCajaId: opening.id, deletedAt: null },
+      select: { id: true },
+    })
+    if (existing) {
+      throw createHttpError(
+        409,
+        'Esta apertura ya tiene un arqueo guardado. Revisa el historial y continúa con el cierre de caja.',
+        'ARQUEO_CAJA_YA_REGISTRADO',
+      )
+    }
+
+    return tx.arqueoCaja.create({
+      data: {
+        aperturaCajaId: opening.id,
+        usuarioId: userId,
+        montoSistemaEfectivo: toDecimal(expectedCashAmount, 2),
+        montoDeclaradoEfectivo: toDecimal(countedCashAmount, 2),
+        diferenciaEfectivo: toDecimal(differenceCashAmount, 2),
+        observaciones: observations,
+        createdById: userId,
+        updatedById: userId,
+      },
+    })
+  }, 'Esta apertura ya tiene un arqueo guardado. Revisa el historial y continúa con el cierre de caja.')
 
   return {
     success: true,
@@ -1987,7 +2053,7 @@ export async function createCashCount(request: FastifyRequest, payload: CashCoun
 
 export async function getCashCounts(request: FastifyRequest, query: CashCountsQuery) {
   await requirePermission(request, 'caja.read')
-  const { branchId, companyId } = await requireBranchAuthContext(request)
+  const { branchId, companyId } = await resolveCashBranchScope(request, query.branchId)
 
   const opening = await prisma.aperturaCaja.findFirst({
     where: {

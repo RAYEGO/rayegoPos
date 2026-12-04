@@ -8,6 +8,8 @@ import type {
   CustomersDashboardResponse,
   RegisterCustomerPaymentPayload,
   RegisterCustomerPaymentResponse,
+  RechargeCustomerWalletPayload,
+  RechargeCustomerWalletResponse,
   UpdateCustomerPayload,
 } from '@/types/customers'
 
@@ -103,6 +105,13 @@ export const customersService = {
         accessToken,
         body: payload,
       },
+    )
+  },
+
+  rechargeWallet(accessToken: string, customerId: string, payload: RechargeCustomerWalletPayload) {
+    return apiRequest<RechargeCustomerWalletResponse>(
+      `/api/customers/${customerId}/wallet/topups`,
+      { method: 'POST', accessToken, body: payload },
     )
   },
 }

@@ -64,10 +64,6 @@ export const IMPLEMENTATION_MESSAGES = {
     'Faltan datos obligatorios para completar la importación.',
     'Complete la información requerida antes de continuar.',
   ].join('\n\n'),
-  PRODUCT_INACTIVE: [
-    'El producto se encuentra inactivo y no puede recibir inventario.',
-    'Active el producto antes de realizar la carga.',
-  ].join('\n\n'),
   INVALID_FILE: [
     'Se encontraron errores en el archivo.',
     'Corrija los registros indicados antes de continuar con la importación.',

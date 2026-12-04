@@ -140,9 +140,10 @@ export const cashierService = {
     )
   },
 
-  getReconciliationPreview(accessToken: string, openingId: string) {
+  getReconciliationPreview(accessToken: string, openingId: string, branchId?: string) {
     const searchParams = new URLSearchParams()
     searchParams.set('openingId', openingId)
+    if (branchId) searchParams.set('branchId', branchId)
     return apiRequest<CashReconciliationPreviewResponse>(
       `/api/cashier/reconciliation/preview?${searchParams.toString()}`,
       {
@@ -167,9 +168,10 @@ export const cashierService = {
     })
   },
 
-  getCashCounts(accessToken: string, openingId: string) {
+  getCashCounts(accessToken: string, openingId: string, branchId?: string) {
     const searchParams = new URLSearchParams()
     searchParams.set('openingId', openingId)
+    if (branchId) searchParams.set('branchId', branchId)
     return apiRequest<CashCountsResponse>(`/api/cashier/cash-counts?${searchParams.toString()}`, {
       accessToken,
     })

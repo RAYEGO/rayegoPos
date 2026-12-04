@@ -285,7 +285,8 @@ type CashCountFormValues = z.infer<typeof cashCountSchema>
 
 export function CajaPage() {
   const { session } = useAuth()
-  const [section, setSection] = useState<'caja' | 'turnos' | 'fondos' | 'administracion' | 'historial'>('caja')
+  const [section, setSection] = useState<'caja' | 'fondos' | 'administracion'>('caja')
+  const [cashSubsection, setCashSubsection] = useState<'operacion' | 'turnos' | 'historial'>('operacion')
   const [fundsBusy, setFundsBusy] = useState(false)
   const canConsultFunds = session?.user.roles.some((role) =>
     ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO',
@@ -293,6 +294,12 @@ export function CajaPage() {
   )
   const accessToken = session?.accessToken ?? ''
   const activeBranchName = session?.user.branchName ?? 'Sucursal activa'
+  const canSelectCashBranch = (session?.user.roles ?? []).some((role) =>
+    ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO', 'SUPERVISOR', 'SUPERVISOR_BOTICA', 'SUPERVISOR_ST'].includes(role),
+  )
+  const [selectedCashBranchId, setSelectedCashBranchId] = useState(session?.user.branchId ?? '')
+  const cashBranchId = canSelectCashBranch ? selectedCashBranchId || session?.user.branchId : undefined
+  const isSessionBranchSelected = !canSelectCashBranch || !cashBranchId || cashBranchId === session?.user.branchId
   const { isFeatureEnabled } = useBusinessFeatures()
   const hasOSTab = isFeatureEnabled('cashier_tab_os_payments')
   const { can } = useAuthorization()
@@ -501,7 +508,7 @@ export function CajaPage() {
   const canSuperviseTurnsRef = useRef(false)
   canSuperviseTurnsRef.current = canSuperviseTurns
 
-  const loadDashboard = useCallback(async (): Promise<boolean> => {
+  const loadDashboard = useCallback(async (branchOverride?: string): Promise<boolean> => {
     if (!accessToken) {
       return false
     }
@@ -510,7 +517,12 @@ export function CajaPage() {
     setError(null)
 
     try {
-      const response = await cashierService.getDashboard(accessToken)
+      const response = await cashierService.getDashboard(
+        accessToken,
+        canSelectCashBranch && (branchOverride ?? selectedCashBranchId)
+          ? { branchId: branchOverride ?? selectedCashBranchId }
+          : {},
+      )
       setDashboard(response)
 
       // Selección de la apertura a consultar acotada al propio cajero: se
@@ -548,7 +560,7 @@ export function CajaPage() {
     } finally {
       setIsLoading(false)
     }
-  }, [accessToken, handleUnauthorized])
+  }, [accessToken, canSelectCashBranch, handleUnauthorized, selectedCashBranchId])
 
   const loadActiveTurn = useCallback(async () => {
     if (!accessToken) return
@@ -619,7 +631,7 @@ export function CajaPage() {
   const pendingTurnsPageSize = 10
 
   const loadPendingTurns = useCallback(
-    async (page = 1) => {
+    async (page = 1, branchOverride?: string) => {
       if (!accessToken) return
 
       // Sin permiso de supervisión no se consulta el endpoint: el cajero no debe
@@ -638,6 +650,7 @@ export function CajaPage() {
         const response = await cashierService.getPendingTurns(accessToken, {
           page,
           pageSize: pendingTurnsPageSize,
+          sucursalId: canSelectCashBranch ? branchOverride ?? selectedCashBranchId : undefined,
         })
         setPendingTurns(response.items)
         setPendingTurnsTotal(response.pagination.totalItems)
@@ -668,7 +681,7 @@ export function CajaPage() {
         setIsPendingTurnsLoading(false)
       }
     },
-    [accessToken, canSuperviseTurns, handleUnauthorized],
+    [accessToken, canSelectCashBranch, canSuperviseTurns, handleUnauthorized, selectedCashBranchId],
   )
 
   useEffect(() => {
@@ -677,7 +690,7 @@ export function CajaPage() {
 
   // Etapa 3C.7.3: turnos ACTIVOS sin finalizar (supervisión). Solo se consultan
   // con permiso de supervisión; el backend valida el alcance por sucursal.
-  const loadActiveSupervisionTurns = useCallback(async () => {
+  const loadActiveSupervisionTurns = useCallback(async (branchOverride?: string) => {
     if (!accessToken) return
 
     if (!canSuperviseTurns) {
@@ -693,10 +706,15 @@ export function CajaPage() {
       const firstPage = await cashierService.getActiveTurnsForSupervision(accessToken, {
         page: 1,
         pageSize,
+        sucursalId: canSelectCashBranch ? branchOverride ?? selectedCashBranchId : undefined,
       })
       const remainingPages = await Promise.all(
         Array.from({ length: firstPage.pagination.totalPages - 1 }, (_, index) =>
-          cashierService.getActiveTurnsForSupervision(accessToken, { page: index + 2, pageSize }),
+          cashierService.getActiveTurnsForSupervision(accessToken, {
+            page: index + 2,
+            pageSize,
+            sucursalId: canSelectCashBranch ? branchOverride ?? selectedCashBranchId : undefined,
+          }),
         ),
       )
       setActiveSupervisionTurns([
@@ -716,7 +734,7 @@ export function CajaPage() {
     } finally {
       setIsActiveSupervisionLoading(false)
     }
-  }, [accessToken, canSuperviseTurns, handleUnauthorized])
+  }, [accessToken, canSelectCashBranch, canSuperviseTurns, handleUnauthorized, selectedCashBranchId])
 
   useEffect(() => {
     void loadActiveSupervisionTurns()
@@ -923,7 +941,10 @@ export function CajaPage() {
 
     setIsSubmitting(true)
     try {
-      await cashierService.createCashCount(accessToken, values as CreateCashCountPayload)
+      await cashierService.createCashCount(accessToken, {
+        ...(values as CreateCashCountPayload),
+        branchId: cashBranchId,
+      })
       toast.success('Arqueo registrado correctamente.')
       setCashCountDialogOpen(false)
       cashCountForm.reset({
@@ -951,7 +972,7 @@ export function CajaPage() {
       setIsReconciliationLoading(true)
       setReconciliationError(null)
       try {
-        const response = await cashierService.getReconciliationPreview(accessToken, openingId)
+        const response = await cashierService.getReconciliationPreview(accessToken, openingId, cashBranchId)
         setReconciliationPreview(response)
         setReconciliationObservations(response.lastSaved?.observations ?? '')
         const counted = Object.fromEntries(
@@ -970,7 +991,7 @@ export function CajaPage() {
         setIsReconciliationLoading(false)
       }
     },
-    [accessToken, handleUnauthorized],
+    [accessToken, cashBranchId, handleUnauthorized],
   )
 
   const loadCashCounts = useCallback(
@@ -980,7 +1001,7 @@ export function CajaPage() {
       setIsCashCountsLoading(true)
       setCashCountsError(null)
       try {
-        const response = await cashierService.getCashCounts(accessToken, openingId)
+        const response = await cashierService.getCashCounts(accessToken, openingId, cashBranchId)
         setCashCounts(response)
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -994,7 +1015,7 @@ export function CajaPage() {
         setIsCashCountsLoading(false)
       }
     },
-    [accessToken, handleUnauthorized],
+    [accessToken, cashBranchId, handleUnauthorized],
   )
 
   useEffect(() => {
@@ -1116,7 +1137,15 @@ export function CajaPage() {
     openingAmount: summaryDrawer?.openingAmount ?? 0,
     movements: summaryMovements,
   })
-  const latestCashCount = cashCounts?.rows?.[0] ?? null
+  const cashCountsForSelectedDrawer =
+    selectedDrawer && cashCounts?.openingId === selectedDrawer.id ? cashCounts : null
+  const latestCashCount = cashCountsForSelectedDrawer?.rows?.[0] ?? null
+  const hasCashCountForSelectedDrawer = Boolean(latestCashCount)
+  const cashCountActionDisabled =
+    !canCloseDrawer ||
+    isCashCountsLoading ||
+    Boolean(cashCountsError) ||
+    hasCashCountForSelectedDrawer
   const expectedCashAmountForCount =
     reconciliationPreview?.rows.find((row) => row.code === 'EFECTIVO')?.expectedAmount ?? 0
 
@@ -1216,6 +1245,7 @@ export function CajaPage() {
     try {
       const payload: SaveCashReconciliationPayload = {
         openingId: selectedDrawerId,
+        branchId: cashBranchId,
         counted: reconciliationCounted,
         observations: reconciliationObservations.trim() || undefined,
       }
@@ -1235,6 +1265,7 @@ export function CajaPage() {
     }
   }, [
     accessToken,
+    cashBranchId,
     digitalReconciliation.totals.differenceAmount,
     handleUnauthorized,
     loadReconciliationPreview,
@@ -1359,6 +1390,7 @@ export function CajaPage() {
         return
       }
       payload.motivo = motivo
+      payload.sucursalId = target.apertura?.caja.sucursalId
 
       const contadoTexto = finalizeTurnMontoContado.trim()
       if (contadoTexto !== '') {
@@ -1402,7 +1434,13 @@ export function CajaPage() {
       // Resumen digital informativo del turno recién finalizado.
       setDigitalSummary(resumen)
       setDigitalSummaryDialogOpen(true)
-      if (canSuperviseTurns) await loadDashboard()
+      if (canSuperviseTurns) {
+        await Promise.all([
+          loadDashboard(),
+          loadPendingTurns(pendingTurnsPage),
+          loadActiveSupervisionTurns(),
+        ])
+      }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         await handleUnauthorized()
@@ -1476,6 +1514,7 @@ export function CajaPage() {
     try {
       await cashierService.closeDrawer(accessToken, {
         openingId: selectedDrawerId,
+        branchId: cashBranchId,
         countedAmount: efectivoCounted,
       })
       toast.success('Caja cerrada definitivamente.')
@@ -1493,6 +1532,7 @@ export function CajaPage() {
     }
   }, [
     accessToken,
+    cashBranchId,
     handleUnauthorized,
     loadActiveTurn,
     loadDashboard,
@@ -1742,17 +1782,13 @@ export function CajaPage() {
         <CashOpeningNotifications drawers={cashDrawers} />
       </div>
 
+
       <Tabs
         value={section}
         onValueChange={(value) => {
           if (fundsBusy || isRegisterSubmitting) return
           setSection(value as typeof section)
-          if (value === 'administracion' || value === 'caja') void loadDashboard()
-          if (value === 'turnos') {
-            void loadActiveTurn()
-            void loadPendingTurns(1)
-            void loadActiveSupervisionTurns()
-          }
+          if (value === 'administracion' || value === 'caja' || value === 'fondos') void loadDashboard()
           if (section === 'administracion') resetRegisterForm()
         }}
         className="w-full"
@@ -1760,19 +1796,121 @@ export function CajaPage() {
         {canSuperviseTurns || canConsultFunds || canCreateCashRegisters ? (
         <TabsList className="h-auto flex-wrap justify-start gap-1">
           <TabsTrigger value="caja" disabled={fundsBusy || isRegisterSubmitting}>Caja</TabsTrigger>
-          {canSuperviseTurns ? (
-            <TabsTrigger value="turnos" disabled={fundsBusy || isRegisterSubmitting}>Turnos</TabsTrigger>
-          ) : null}
-          {canSuperviseTurns ? <TabsTrigger value="historial" disabled={fundsBusy || isRegisterSubmitting}>Historial</TabsTrigger> : null}
           {canConsultFunds ? <TabsTrigger value="fondos" disabled={fundsBusy || isRegisterSubmitting}>Fondos</TabsTrigger> : null}
           {canCreateCashRegisters ? <TabsTrigger value="administracion" disabled={fundsBusy || isRegisterSubmitting}>Administración</TabsTrigger> : null}
         </TabsList>
         ) : null}
 
         <TabsContent value="caja" className="space-y-4 pt-4">
+      {canSelectCashBranch ? (
+        <Card className="flex flex-wrap items-end justify-between gap-3 p-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold">Sucursal que estás administrando</h2>
+            <p className="text-xs text-muted-foreground">
+              El administrador puede elegir cualquier sucursal de la empresa; el supervisor solo las asignadas.
+            </p>
+          </div>
+          <div className="w-full space-y-1 sm:w-72">
+            <label htmlFor="cash-branch-select" className="text-xs font-medium text-muted-foreground">Sucursal</label>
+            <Select
+              value={selectedCashBranchId || session?.user.branchId || ''}
+              onValueChange={(value) => {
+                setSelectedCashBranchId(value)
+                setSelectedDrawerId(null)
+                selectedDrawerIdRef.current = null
+                setCashCounts(null)
+                setReconciliationPreview(null)
+                void loadDashboard(value)
+                void loadPendingTurns(1, value)
+                void loadActiveSupervisionTurns(value)
+              }}
+              disabled={isLoading}
+            >
+              <SelectTrigger id="cash-branch-select"><SelectValue placeholder="Seleccionar sucursal" /></SelectTrigger>
+              <SelectContent>
+                {(dashboard?.options.branches ?? []).map((branch) => (
+                  <SelectItem key={branch.id} value={branch.id}>{branch.nombre}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </Card>
+      ) : null}
+          <Tabs
+            value={cashSubsection}
+            onValueChange={(value) => {
+              setCashSubsection(value as typeof cashSubsection)
+              if (value === 'turnos') {
+                void loadActiveTurn()
+                void loadPendingTurns(1)
+                void loadActiveSupervisionTurns()
+              }
+            }}
+            className="w-full"
+          >
+            <TabsList className="h-auto flex-wrap justify-start gap-1">
+              <TabsTrigger value="operacion">Operación</TabsTrigger>
+              {canSuperviseTurns ? <TabsTrigger value="turnos">Turnos</TabsTrigger> : null}
+              {canSuperviseTurns ? <TabsTrigger value="historial">Historial</TabsTrigger> : null}
+            </TabsList>
+            <TabsContent value="operacion" className="space-y-4 pt-4">
+
+          {isSessionBranchSelected ? ownTurnCard : (
+            <Card className="p-4 text-sm text-muted-foreground">
+              El turno propio se muestra en la sucursal activa de tu sesión. En esta sucursal puedes revisar las aperturas y realizar las acciones de supervisión autorizadas.
+            </Card>
+          )}
 
       <div className="space-y-4">
         <Card className="p-4">
+          {canSelectCashBranch ? (
+            <div className="mb-4 space-y-2">
+              <div>
+                <p className="text-sm font-semibold text-foreground">Cajas de la sucursal</p>
+                <p className="text-xs text-muted-foreground">Estado de cada caja y del turno actual.</p>
+              </div>
+              {cashRegisters.length ? (
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  {cashRegisters.map((register) => {
+                    const drawer = openDrawersByRegister.get(register.id)
+                    return (
+                      <button
+                        key={register.id}
+                        type="button"
+                        className="rounded-xl border border-border bg-card p-3 text-left transition-colors hover:bg-muted/50 disabled:cursor-default disabled:hover:bg-card"
+                        disabled={!drawer}
+                        onClick={() => drawer && void handleSelectDrawer(drawer.id)}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="min-w-0">
+                            <span className="block truncate text-sm font-medium text-foreground">{register.nombre}</span>
+                            <span className="text-xs text-muted-foreground">{register.codigo}</span>
+                          </span>
+                          <Badge variant={register.estado === 'ACTIVA' ? 'success' : 'outline'}>
+                            {register.estado === 'ACTIVA' ? 'Activa' : 'Inactiva'}
+                          </Badge>
+                        </div>
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          {drawer
+                            ? drawer.activeCashierName
+                              ? `Turno activo: ${drawer.activeCashierName}`
+                              : `Abierta sin turno · ${drawer.cashierName}`
+                            : register.estado === 'ACTIVA'
+                              ? 'Sin apertura activa'
+                              : 'Inactiva · sin apertura activa'}
+                        </p>
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">Esta sucursal aún no tiene cajas físicas.</p>}
+            </div>
+          ) : null}
+          {canSelectCashBranch && !isSessionBranchSelected ? (
+            <p className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-muted-foreground">
+              Estás consultando otra sucursal. Para abrir cajas o registrar movimientos, vuelve a la sucursal activa de tu sesión.
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0 flex-1 space-y-1">
               <p className="text-sm font-semibold text-foreground">Caja / apertura</p>
@@ -1838,10 +1976,12 @@ export function CajaPage() {
             variant="primary"
             size="sm"
             disabled={
-              hasOwnActiveTurn || isTurnLoading || isSubmitting || availableCashRegisters.length === 0
+              !isSessionBranchSelected || hasOwnActiveTurn || isTurnLoading || isSubmitting || availableCashRegisters.length === 0
             }
             title={
-              hasOwnActiveTurn
+              !isSessionBranchSelected
+                ? 'Cambiar la sucursal activa de la sesión para abrir una caja allí.'
+                : hasOwnActiveTurn
                 ? 'Finaliza tu turno actual para abrir otra caja.'
                 : availableCashRegisters.length === 0
                   ? 'No hay cajas físicas activas libres en esta sucursal.'
@@ -1855,8 +1995,6 @@ export function CajaPage() {
             </div>
           </div>
         </Card>
-
-        {!canSuperviseTurns ? ownTurnCard : null}
 
         {canSuperviseTurns ? (
           <div id="cash-drawer-history" className="space-y-4">
@@ -2072,9 +2210,18 @@ export function CajaPage() {
                   variant="outline"
                   // Regla 2 y 3: el arqueo es de supervisión (administrador o
                   // supervisor autorizado). El servidor también lo exige.
-                  disabled={!canCloseDrawer}
-                  title={closeDrawerDisabledReason ?? undefined}
+                  disabled={cashCountActionDisabled}
+                  title={
+                    hasCashCountForSelectedDrawer
+                      ? 'Esta apertura ya tiene un arqueo registrado. Revisa la pestaña Arqueos y continúa con el cierre.'
+                      : isCashCountsLoading
+                        ? 'Consultando el estado del arqueo.'
+                        : cashCountsError
+                          ? 'No se pudo comprobar si ya existe un arqueo. Actualiza la información antes de continuar.'
+                          : closeDrawerDisabledReason ?? undefined
+                  }
                   onClick={() => {
+                    if (cashCountActionDisabled) return
                     const expectedCashAmount =
                       reconciliationPreview?.rows.find((row) => row.code === 'EFECTIVO')?.expectedAmount ?? 0
                     cashCountForm.reset({
@@ -2086,7 +2233,7 @@ export function CajaPage() {
                   }}
                 >
                   <ClipboardCheck className="mr-1 h-4 w-4" />
-                  Realizar arqueo
+                  {hasCashCountForSelectedDrawer ? 'Arqueo registrado' : 'Realizar arqueo'}
                 </Button>
                 <Button
                   type="button"
@@ -2745,8 +2892,23 @@ export function CajaPage() {
             <TabsContent value="historial" className="space-y-4 pt-4">
               <Card>
                 <CardHeader>
-                  <CardTitle>Arqueos (efectivo)</CardTitle>
-                  <CardDescription>Conteos físicos registrados durante la apertura de caja.</CardDescription>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <CardTitle>Arqueos (efectivo)</CardTitle>
+                      <CardDescription>Conteos físicos registrados durante la apertura de caja.</CardDescription>
+                    </div>
+                    {selectedDrawer && cashCountsError ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void loadCashCounts(selectedDrawer.id)}
+                      >
+                        <RefreshCw className="mr-1 h-4 w-4" />
+                        Reintentar
+                      </Button>
+                    ) : null}
+                  </div>
                 </CardHeader>
                 <CardContent className="space-y-3 overflow-x-auto">
                   {isCashCountsLoading ? (
@@ -2757,7 +2919,11 @@ export function CajaPage() {
                     <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
                       {cashCountsError}
                     </div>
-                  ) : cashCounts?.rows?.length ? (
+                  ) : cashCountsForSelectedDrawer?.rows?.length ? (
+                    <>
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 text-sm text-emerald-700 dark:text-emerald-300">
+                      Arqueo guardado. Esta apertura no admite otro conteo; continúa con “Cerrar caja (definitivo)” cuando estés listo.
+                    </div>
                     <Table>
                       <TableHeader>
                         <TableRow>
@@ -2769,7 +2935,7 @@ export function CajaPage() {
                         </TableRow>
                       </TableHeader>
                       <TableBody>
-                        {cashCounts.rows.map((row) => (
+                        {cashCountsForSelectedDrawer.rows.map((row) => (
                           <TableRow key={row.id}>
                             <TableCell className="text-muted-foreground">
                               <div className="space-y-0.5">
@@ -2795,6 +2961,7 @@ export function CajaPage() {
                         ))}
                       </TableBody>
                     </Table>
+                    </>
                   ) : (
                     <div className="rounded-2xl border border-dashed p-8 text-center">
                       <p className="text-sm text-muted-foreground">Aún no hay arqueos registrados.</p>
@@ -2985,13 +3152,11 @@ export function CajaPage() {
       ) : null}
 
 
-        </TabsContent>
+            </TabsContent>
 
         {canSuperviseTurns ? (
         <TabsContent value="turnos" className="space-y-4 pt-4">
       <div className="space-y-4">
-        {ownTurnCard}
-
         <AuthorizationGate permission="caja.turnos.supervisar">
           <Card className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -3284,7 +3449,10 @@ export function CajaPage() {
           </TabsContent>
         ) : null}
 
-        {canConsultFunds ? (
+                  </Tabs>
+        </TabsContent>
+
+{canConsultFunds ? (
           <TabsContent value="fondos" className="pt-4">
             <FundsSection onBusyChange={setFundsBusy} />
           </TabsContent>

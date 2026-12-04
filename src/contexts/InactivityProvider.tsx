@@ -23,16 +23,22 @@ import type { AuthSession } from '@/types/auth'
 const ACTIVITY_EVENTS = [
   'mousedown',
   'mousemove',
+  'pointerdown',
+  'pointermove',
+  'pointerup',
+  'pointercancel',
   'keydown',
   'keyup',
+  'keypress',
   'scroll',
   'touchstart',
   'touchmove',
-  'pointerup',
+  'touchend',
   'change',
   'click',
   'wheel',
   'input',
+  'focusin',
 ] as const
 
 const ACTIVITY_REPORT_COOLDOWN_MS = 800
@@ -108,6 +114,8 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
   const lastSharedActivityRef = useRef<number>(0)
   const logoutInFlightRef = useRef(false)
   const warningIntervalStartedAtRef = useRef(0)
+  const warningGenerationRef = useRef(0)
+  const warningCountdownRef = useRef(0)
   const userAcknowledgedAtRef = useRef(0)
   const acknowledgeInFlightRef = useRef(false)
   const reportActivityRef = useRef<(eventType?: string) => void>(() => {})
@@ -161,6 +169,8 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
   const markExpired = useCallback(
     (details: SessionExpirationDetails) => {
+      if (acknowledgeInFlightRef.current && details.reason !== 'manual-logout') return
+
       const HIGH_PRIORITY_REASONS: Array<SessionExpirationDetails['reason']> = [
         'manual-logout',
         'idle-timeout',
@@ -210,6 +220,7 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
   const transitionToWarning = useCallback(
     (reason: Exclude<WarningReason, null>) => {
       if (statusRef.current !== 'active') return
+      statusRef.current = 'warning'
       setWarningReason(reason)
       warningReasonRef.current = reason
       setStatus('warning')
@@ -218,34 +229,31 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
       clearWarningInterval()
       warningIntervalStartedAtRef.current = Date.now()
+      const generation = ++warningGenerationRef.current
+      warningCountdownRef.current = seconds
       warningIntervalRef.current = window.setInterval(() => {
-        if (statusRef.current === 'active' || statusRef.current === 'expired') {
+        if (generation !== warningGenerationRef.current || statusRef.current !== 'warning') {
           clearWarningInterval()
           return
         }
-        setWarningCountdownSeconds((prev) => {
-          const next = prev - 1
-          if (next <= 0) {
-            clearWarningInterval()
-            if (statusRef.current !== 'warning') return 0
-            if (warningReasonRef.current === 'absolute-expiry') {
-              markExpired({
-                reason: 'absolute-expiry',
-                message:
-                  'Tu sesión ha alcanzado su duración máxima y no pudo renovarse. Inicia sesión nuevamente.',
-              })
-            } else {
-              markExpired({
-                reason: 'idle-timeout',
-                message: `Tu sesión expiró por inactividad después de ${Math.round(
-                  settings.idleTimeoutMs / 60000,
-                )} minutos.`,
-              })
-            }
-            return 0
-          }
-          return next
-        })
+        const next = warningCountdownRef.current - 1
+        warningCountdownRef.current = next
+        setWarningCountdownSeconds(Math.max(0, next))
+        if (next > 0) return
+
+        clearWarningInterval()
+        if (generation !== warningGenerationRef.current || statusRef.current !== 'warning') return
+        if (warningReasonRef.current === 'absolute-expiry') {
+          markExpired({
+            reason: 'absolute-expiry',
+            message: 'Tu sesión ha alcanzado su duración máxima y no pudo renovarse. Inicia sesión nuevamente.',
+          })
+        } else {
+          markExpired({
+            reason: 'idle-timeout',
+            message: `Tu sesión expiró por inactividad después de ${Math.round(settings.idleTimeoutMs / 60000)} minutos.`,
+          })
+        }
       }, 1000)
     },
     [clearWarningInterval, markExpired, settings.idleTimeoutMs, settings.warningCountdownMs],
@@ -253,10 +261,16 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
 
   const closeWarningAndReset = useCallback(() => {
     clearWarningInterval()
+    // Mantener sincronizado el estado imperativo evita que el tick de un
+    // segundo expire la sesión mientras React termina de actualizar la vista.
+    statusRef.current = 'active'
+    warningReasonRef.current = null
     setStatus('active')
     setWarningReason(null)
     warningReasonRef.current = null
     setWarningCountdownSeconds(0)
+    warningGenerationRef.current += 1
+    warningCountdownRef.current = 0
     setLastExpirationDetails(null)
     const now = Date.now()
     idleDeadlineRef.current = now + settings.idleTimeoutMs
@@ -326,14 +340,9 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     }
     setIdleTimeLeftMs(settings.idleTimeoutMs)
 
-    const hasOpenSessionWarning =
-      typeof document !== 'undefined' &&
-      !!document.querySelector('[data-session-warning="true"]')
-    if (
-      statusRef.current === 'warning' &&
-      warningReasonRef.current === 'inactivity' &&
-      !hasOpenSessionWarning
-    ) {
+    // Cualquier interacción real invalida inmediatamente un aviso de
+    // inactividad, incluso si el puntero está sobre el propio diálogo.
+    if (statusRef.current === 'warning' && warningReasonRef.current === 'inactivity') {
       closeWarningAndReset()
     }
 
@@ -391,8 +400,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       const now = Date.now()
       userAcknowledgedAtRef.current = now
       lastReportAtRef.current = now
-      const oldDeadline = idleDeadlineRef.current
-      const timeLeftBefore = Math.max(0, oldDeadline - now)
       const newDeadline = now + settings.idleTimeoutMs
       idleDeadlineRef.current = newDeadline
       lastIdleUpdateRef.current = 0
@@ -673,21 +680,15 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
   useEffect(() => {
     if (!isAuthenticated || !isProtectedArea) return
 
-    const isTargetInsideSessionWarningModal = (target: EventTarget | null): boolean => {
-      const el = target instanceof Element ? target : target instanceof Node ? (target as Element | null) : null
-      return !!(el instanceof Element && el.closest?.('[data-session-warning="true"]'))
-    }
-
     const onActivity = (event: Event) => {
-      if (statusRef.current === 'warning' && isTargetInsideSessionWarningModal(event.target)) {
-        return
-      }
       reportActivityRef.current(event.type)
     }
 
     const opts: AddEventListenerOptions & EventListenerOptions = {
       passive: true,
-      capture: false,
+      // Captura también interacciones dentro de diálogos y componentes que
+      // detienen la propagación antes de llegar a window.
+      capture: true,
     }
 
     for (const eventName of ACTIVITY_EVENTS) {

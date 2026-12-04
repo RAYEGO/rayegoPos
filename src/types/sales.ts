@@ -124,6 +124,7 @@ export type SalesDashboardResponse = {
       permitirCredito: boolean
       limiteCredito: number
       saldoPendiente: number
+      saldoPrepago: number
     }>
     paymentMethods: Array<{
       id: string

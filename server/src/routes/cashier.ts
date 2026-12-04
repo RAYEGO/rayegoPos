@@ -64,6 +64,7 @@ const cashRegisterIdParamSchema = z.object({
 
 const closeCashDrawerSchema = z.object({
   openingId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
   countedAmount: z.number().nonnegative(),
   observations: z.string().max(255).optional(),
 })
@@ -80,22 +81,26 @@ const createCashMovementSchema = z.object({
 
 const cashReconciliationPreviewQuerySchema = z.object({
   openingId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
 })
 
 const cashReconciliationSchema = z.object({
   openingId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
   counted: z.record(z.string().uuid(), z.number().nonnegative()),
   observations: z.string().max(255).optional(),
 })
 
 const cashCountSchema = z.object({
   openingId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
   countedCashAmount: z.number().nonnegative(),
   observations: z.string().max(255).optional(),
 })
 
 const cashCountsQuerySchema = z.object({
   openingId: z.string().uuid(),
+  branchId: z.string().uuid().optional(),
 })
 
 const startTurnSchema = z.object({
@@ -110,6 +115,7 @@ const turnIdParamSchema = z.object({
 })
 
 const finalizeTurnSchema = z.object({
+  sucursalId: z.string().uuid().optional(),
   // Finalización normal: el cajero declara el efectivo que deja en la caja.
   // En la finalización excepcional (ADMIN/SUPERVISOR autorizado) se omite y en
   // su lugar se exige `motivo`; el conteo del responsable es opcional.

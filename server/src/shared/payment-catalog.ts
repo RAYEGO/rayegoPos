@@ -1,6 +1,6 @@
 import { CodigoFormaPago, Prisma } from '@prisma/client'
 
-export type PaymentCategory = 'CASH' | 'DIGITAL' | 'CARD'
+export type PaymentCategory = 'CASH' | 'DIGITAL' | 'CARD' | 'WALLET'
 export type DigitalSubmethod = 'YAPE' | 'PLIN' | 'BANK_TRANSFER'
 
 export type ClassifiedPaymentMethod = {
@@ -15,6 +15,7 @@ const METHOD_TO_CATEGORY: Record<string, ClassifiedPaymentMethod> = {
   [CodigoFormaPago.PLIN]: { category: 'DIGITAL', digitalSubmethod: 'PLIN' },
   [CodigoFormaPago.TRANSFERENCIA]: { category: 'DIGITAL', digitalSubmethod: 'BANK_TRANSFER' },
   [CodigoFormaPago.OTRO]: { category: 'CASH', digitalSubmethod: null },
+  [CodigoFormaPago.SALDO_CLIENTE]: { category: 'WALLET', digitalSubmethod: null },
 }
 
 export function classifyPaymentMethod(code: string | null | undefined): ClassifiedPaymentMethod {
@@ -79,6 +80,14 @@ export const DEFAULT_PAYMENT_METHODS: DefaultPaymentMethodSeed[] = [
     requiereReferencia: false,
     permiteVuelto: false,
     activo: false,
+  },
+  {
+    codigo: CodigoFormaPago.SALDO_CLIENTE,
+    nombre: 'Saldo a favor',
+    orden: 7,
+    requiereReferencia: false,
+    permiteVuelto: false,
+    activo: true,
   },
 ]
 

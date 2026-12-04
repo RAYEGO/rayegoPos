@@ -1,6 +1,5 @@
 import {
   EstadoLote,
-  EstadoProducto,
   Prisma,
   TipoMovimientoInventario,
   OrigenMovimientoInventario,
@@ -415,10 +414,6 @@ export async function createInitialInventoryLoad(
       for (const entries of lotGroups.values()) {
         const first = entries[0]
         if (!first) continue
-
-        if (first.product.estado !== EstadoProducto.ACTIVO) {
-          throw createHttpError(400, IMPLEMENTATION_MESSAGES.PRODUCT_INACTIVE)
-        }
 
         const expiryKey = first.expiryDate.toISOString()
         for (const entry of entries) {

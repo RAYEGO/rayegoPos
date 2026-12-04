@@ -29,6 +29,7 @@ export type PaymentMethodCode =
   | 'PLIN'
   | 'TRANSFERENCIA'
   | 'OTRO'
+  | 'SALDO_CLIENTE'
 
 export type PaymentCategory = SharedPaymentCategory
 export type DigitalSubmethod = SharedDigitalSubmethod
@@ -126,6 +127,7 @@ export type CashReconciliationPreviewResponse = {
 
 export type SaveCashReconciliationPayload = {
   openingId: string
+  branchId?: string
   counted: Record<string, number>
   observations?: string
 }
@@ -142,6 +144,7 @@ export type SaveCashReconciliationResponse = {
 
 export type CreateCashCountPayload = {
   openingId: string
+  branchId?: string
   countedCashAmount: number
   observations?: string
 }
@@ -268,6 +271,7 @@ export type OpenCashDrawerPayload = {
 
 export type CloseCashDrawerPayload = {
   openingId: string
+  branchId?: string
   countedAmount: number
   observations?: string
 }
@@ -364,6 +368,8 @@ export type StartCashTurnPayload = {
 }
 
 export type FinalizeCashTurnPayload = {
+  /** Sucursal del turno, únicamente para cierre excepcional supervisado. */
+  sucursalId?: string
   /**
    * Efectivo que el cajero declara que deja en la caja al finalizar el turno.
    * Obligatorio en la finalización normal; se omite en la finalización
