@@ -616,7 +616,7 @@ function TechnicalReportsPage() {
       <div
         role="tablist"
         aria-label="Reportes principales"
-        className="inline-flex h-10 w-full items-center justify-start gap-1 rounded-md bg-muted p-1 text-muted-foreground sm:w-fit"
+        className="inline-flex h-auto min-h-11 w-full max-w-full flex-nowrap items-center justify-start gap-1 overflow-x-auto overflow-y-hidden touch-pan-x rounded-md bg-muted p-1 text-muted-foreground sm:w-fit"
       >
         {([
           ['ventas', 'Ventas', ShoppingCart],
@@ -634,7 +634,7 @@ function TechnicalReportsPage() {
               aria-selected={isActive}
               onClick={() => handlePrincipalTabChange(value)}
               data-state={isActive ? 'active' : 'inactive'}
-              className={`col-span-1 inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-background transition-all w-full sm:w-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
+              className={`inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-sm px-3 py-2 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
                 isActive
                   ? 'bg-background text-foreground shadow'
                   : 'hover:bg-background/50 hover:text-foreground'
@@ -671,7 +671,7 @@ function TechnicalReportsPage() {
             <div className="flex flex-wrap items-center justify-end gap-2">
               <div className="md:hidden">
                 <Select value={category} onValueChange={(value) => handleCategoryChange(value as ReportsCategory)}>
-                  <SelectTrigger className="h-9 w-[200px]">
+                  <SelectTrigger className="min-h-11 w-full sm:w-[240px]">
                     <SelectValue placeholder="Categoría" />
                   </SelectTrigger>
                   <SelectContent>
@@ -687,6 +687,7 @@ function TechnicalReportsPage() {
                 type="button"
                 variant="outline"
                 size="sm"
+                className="min-h-11"
                 onClick={() => setShowFilters((current) => !current)}
               >
                 <SlidersHorizontal className="h-4 w-4" />
@@ -710,6 +711,7 @@ function TechnicalReportsPage() {
                   type="button"
                   variant={isActive ? 'primary' : 'outline'}
                   size="sm"
+                  className="min-h-11"
                   onClick={() => applySalesPeriodPreset(preset)}
                 >
                   {label}
@@ -727,7 +729,7 @@ function TechnicalReportsPage() {
           <div className="flex flex-wrap items-center justify-end gap-2">
             <div className="md:hidden">
               <Select value={category} onValueChange={(value) => setCategory(value as ReportsCategory)}>
-                <SelectTrigger className="h-9 w-[200px]">
+                <SelectTrigger className="min-h-11 w-full sm:w-[240px]">
                   <SelectValue placeholder="Categoría" />
                 </SelectTrigger>
                 <SelectContent>
@@ -744,6 +746,7 @@ function TechnicalReportsPage() {
               type="button"
               variant="outline"
               size="sm"
+              className="min-h-11"
               onClick={() => setShowFilters((current) => !current)}
             >
               <SlidersHorizontal className="h-4 w-4" />
@@ -785,7 +788,7 @@ function TechnicalReportsPage() {
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-muted-foreground">Sucursal</p>
                   <Select value={branchId} onValueChange={setBranchId}>
-                    <SelectTrigger className="h-9">
+                    <SelectTrigger className="min-h-11">
                       <SelectValue placeholder="Sucursal" />
                     </SelectTrigger>
                     <SelectContent>
@@ -811,7 +814,7 @@ function TechnicalReportsPage() {
 
                 <div className="flex items-end justify-between gap-3">
                   <p className="text-xs text-muted-foreground">Periodo: {periodLabel ?? '—'}</p>
-                  <Button type="button" size="sm" onClick={loadReport}>
+                  <Button type="button" size="sm" className="min-h-11" onClick={loadReport}>
                     Actualizar
                   </Button>
                 </div>
@@ -1645,10 +1648,10 @@ function TechnicalReportsPage() {
 
               <ReportContentErrorBoundary onRetry={() => void loadOrdenesRT()}>
                 <Tabs value={tabRT} onValueChange={(v) => setTabRT(v as TabRT)} className="mt-6">
-                  <TabsList className="grid w-full grid-cols-2 sm:w-fit sm:grid-cols-3">
-                    <TabsTrigger value="ordenes-servicio">Órdenes Servicio</TabsTrigger>
-                    <TabsTrigger value="rendimiento-tecnicos">Rendimiento Técnicos</TabsTrigger>
-                    <TabsTrigger value="garantias">Garantías</TabsTrigger>
+                  <TabsList className="h-auto max-w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-lg border p-1">
+                    <TabsTrigger value="ordenes-servicio" className="min-h-11">Órdenes Servicio</TabsTrigger>
+                    <TabsTrigger value="rendimiento-tecnicos" className="min-h-11">Rendimiento Técnicos</TabsTrigger>
+                    <TabsTrigger value="garantias" className="min-h-11">Garantías</TabsTrigger>
                   </TabsList>
 
                   <TabsContent value="ordenes-servicio" className="space-y-4 pt-4">

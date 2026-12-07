@@ -16,7 +16,6 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { paths } from '@/routes/paths'
-import { useAuth } from '@/hooks/useAuth'
 import { apiRequest } from '@/services/apiClient'
 import { Reveal } from '@/public/components/Reveal'
 import { HeroIllustration, IllustrationChart, IllustrationCloud, IllustrationLightning } from '@/public/landing/illustrations'
@@ -51,9 +50,6 @@ const onboardingSteps = [
 
 export function LandingPage() {
   const [supportWhatsApp, setSupportWhatsApp] = useState('')
-  const { session, isBootstrapping } = useAuth()
-  const sessionActionLabel = !isBootstrapping && session ? 'Volver al sistema' : 'Iniciar sesión'
-  const sessionActionPath = !isBootstrapping && session ? paths.dashboard : paths.login
 
   useEffect(() => {
     let active = true
@@ -105,7 +101,7 @@ export function LandingPage() {
 
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <Button asChild size="lg" variant="outline">
-                  <Link to={sessionActionPath}>{sessionActionLabel}</Link>
+                  <Link to={paths.login}>Iniciar sesión</Link>
                 </Button>
                 {supportWhatsApp ? (
                   <Button asChild size="lg" className="border border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800">
@@ -243,7 +239,7 @@ export function LandingPage() {
             </div>
             <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
               <Button asChild size="lg" variant="outline" className="border-white/30 bg-white/10 text-white hover:bg-white/20 dark:border-white/20 dark:bg-white/5 dark:text-slate-100 dark:hover:bg-white/10">
-                <Link to={sessionActionPath}>{sessionActionLabel}</Link>
+                <Link to={paths.login}>Iniciar sesión</Link>
               </Button>
             </div>
           </div>

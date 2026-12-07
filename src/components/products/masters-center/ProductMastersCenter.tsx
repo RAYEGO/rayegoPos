@@ -34,7 +34,7 @@ export function ProductMastersCenter({
       </Card>
 
       <Tabs defaultValue="categorias">
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-muted/60 p-1.5">
+        <TabsList className="flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto bg-muted/60 p-1.5">
           <TabsTrigger value="categorias">Categorías</TabsTrigger>
           <TabsTrigger value="laboratorios">Laboratorios</TabsTrigger>
           <TabsTrigger value="tiposMedicamento">Tipos comerciales</TabsTrigger>

@@ -7,11 +7,13 @@ import {
   ClipboardCheck,
   ClipboardList,
   Banknote,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   Edit3,
   Eye,
   FileDown,
-  FileSpreadsheet,
   Building2,
   Loader2,
   PackageCheck,
@@ -281,6 +283,103 @@ type LineReceiptDraft = {
 }
 
 const RECEPTION_LOTES_DEFAULT_LIMIT = 5
+
+function ReceiptDatePicker({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const selected = value ? new Date(`${value}T00:00:00`) : new Date()
+    return new Date(selected.getFullYear(), selected.getMonth(), 1)
+  })
+  const year = visibleMonth.getFullYear()
+  const month = visibleMonth.getMonth()
+  const selectableYears = Array.from({ length: 51 }, (_, index) => year - 10 + index)
+  const leadingDays = (new Date(year, month, 1).getDay() + 6) % 7
+  const gridStart = new Date(year, month, 1 - leadingDays)
+  const days = Array.from({ length: 42 }, (_, index) => {
+    const date = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + index)
+    const iso = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    return { date, iso, inMonth: date.getMonth() === month }
+  })
+  const displayValue = value ? value.split('-').reverse().join('/') : 'dd/mm/aaaa'
+  const monthOptions = Array.from({ length: 12 }, (_, index) => ({
+    value: index,
+    label: new Date(2024, index, 1).toLocaleDateString('es-PE', { month: 'long' }),
+  }))
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        disabled={disabled}
+        aria-label="Elegir fecha"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+        className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-left text-sm text-foreground outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <span className={value ? '' : 'text-muted-foreground'}>{displayValue}</span>
+        <CalendarDays className="h-4 w-4 text-muted-foreground" />
+      </button>
+      {open && !disabled ? (
+        <div className="absolute right-0 top-full z-[120] mt-1 w-72 rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-xl">
+          <div className="mb-2 flex items-center justify-between">
+            <button type="button" className="rounded-md border border-border p-1.5 hover:bg-accent" aria-label="Mes anterior" onClick={() => setVisibleMonth(new Date(year, month - 1, 1))}><ChevronLeft className="h-4 w-4" /></button>
+            <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
+              <select
+                aria-label="Mes"
+                value={month}
+                onChange={(event) => setVisibleMonth(new Date(year, Number(event.target.value), 1))}
+                className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-sm font-semibold capitalize text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {monthOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+              <select
+                aria-label="Año"
+                value={year}
+                onChange={(event) => setVisibleMonth(new Date(Number(event.target.value), month, 1))}
+                className="h-9 w-[76px] rounded-md border border-input bg-background px-1.5 text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {selectableYears.map((optionYear) => <option key={optionYear} value={optionYear}>{optionYear}</option>)}
+              </select>
+            </div>
+            <button type="button" className="rounded-md border border-border p-1.5 hover:bg-accent" aria-label="Mes siguiente" onClick={() => setVisibleMonth(new Date(year, month + 1, 1))}><ChevronRight className="h-4 w-4" /></button>
+          </div>
+          <div className="mb-1 grid grid-cols-7 text-center text-xs font-medium text-muted-foreground">
+            {['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sá', 'Do'].map((label) => <span key={label} className="py-1">{label}</span>)}
+          </div>
+          <div className="grid grid-cols-7 gap-1">
+            {days.map(({ date, iso, inMonth }) => (
+              <button
+                key={iso}
+                type="button"
+                aria-pressed={value === iso}
+                onClick={() => {
+                  onChange(iso)
+                  setVisibleMonth(new Date(date.getFullYear(), date.getMonth(), 1))
+                  setOpen(false)
+                }}
+                className={`h-8 rounded-md text-sm transition-colors ${value === iso ? 'bg-primary text-primary-foreground' : inMonth ? 'hover:bg-accent' : 'text-muted-foreground/60 hover:bg-accent'}`}
+              >
+                {date.getDate()}
+              </button>
+            ))}
+          </div>
+          <div className="mt-2 flex justify-between border-t border-border pt-2">
+            <button type="button" className="text-xs text-muted-foreground hover:text-foreground" onClick={() => { onChange(''); setOpen(false) }}>Borrar</button>
+            <button type="button" className="text-xs text-primary hover:underline" onClick={() => { const now = new Date(); const iso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`; onChange(iso); setVisibleMonth(new Date(now.getFullYear(), now.getMonth(), 1)); setOpen(false) }}>Hoy</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 const today = new Date().toISOString().slice(0, 10)
 
@@ -1115,6 +1214,19 @@ export function ComprasPage() {
     )
   }
 
+  function updateOrderReceiptDate(
+    detailId: string,
+    loteId: string,
+    field: 'fechaFabricacion' | 'fechaVencimiento',
+    value: string,
+  ) {
+    // Guardamos el valor confirmado por el selector nativo al cambiarlo.
+    updateOrderReceiptDraft(detailId, null, {
+      loteId,
+      lotePatch: { [field]: value },
+    })
+  }
+
   function addLoteToReceiptDraft(detailId: string) {
     setOrderReceiptDrafts((current) =>
       current.map((line) => {
@@ -1556,10 +1668,10 @@ export function ComprasPage() {
 
       <Tabs defaultValue="ordenes">
         <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-xl border bg-muted/30 p-1 lg:w-fit">
-          <TabsTrigger value="ordenes" className="min-h-10 gap-2"><ShoppingCart className="h-4 w-4" />Órdenes</TabsTrigger>
-          <TabsTrigger value="recepciones" className="min-h-10 gap-2"><PackageCheck className="h-4 w-4" />Recepciones</TabsTrigger>
-          <TabsTrigger value="pagos" className="min-h-10 gap-2"><CreditCard className="h-4 w-4" />Pagos</TabsTrigger>
-          <TabsTrigger value="proveedores" className="min-h-10 gap-2"><Truck className="h-4 w-4" />Proveedores</TabsTrigger>
+          <TabsTrigger value="ordenes" className="min-h-11 gap-2"><ShoppingCart className="h-4 w-4" />Órdenes</TabsTrigger>
+          <TabsTrigger value="recepciones" className="min-h-11 gap-2"><PackageCheck className="h-4 w-4" />Recepciones</TabsTrigger>
+          <TabsTrigger value="pagos" className="min-h-11 gap-2"><CreditCard className="h-4 w-4" />Pagos</TabsTrigger>
+          <TabsTrigger value="proveedores" className="min-h-11 gap-2"><Truck className="h-4 w-4" />Proveedores</TabsTrigger>
         </TabsList>
 
         <TabsContent value="ordenes" className="space-y-4">
@@ -1575,14 +1687,10 @@ export function ComprasPage() {
                 </CardDescription>
               </div>
               <div className="flex flex-wrap gap-2">
-                  <Button type="button" variant="outline" className="min-h-10" disabled>
-                  <FileSpreadsheet className="h-4 w-4" />
-                  Exportar
-                </Button>
                 {canManagePurchases ? (
                   <Button
                     type="button"
-                    className="min-h-10"
+                    className="min-h-11"
                     onClick={() => setIsCreateDialogOpen(true)}
                     disabled={!canCreateOrders}
                   >
@@ -2265,7 +2373,7 @@ export function ComprasPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
@@ -3094,7 +3202,7 @@ export function ComprasPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
@@ -3275,7 +3383,7 @@ export function ComprasPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
@@ -3549,29 +3657,17 @@ export function ComprasPage() {
                                     </div>
                                     <div className="space-y-1.5">
                                       <label className="text-sm font-medium">Fecha fabricación</label>
-                                      <Input
-                                        type="date"
+                                      <ReceiptDatePicker
                                         value={lote.fechaFabricacion}
-                                        onChange={(event) =>
-                                          updateOrderReceiptDraft(line.detailId, null, {
-                                            loteId: lote.id,
-                                            lotePatch: { fechaFabricacion: event.target.value },
-                                          })
-                                        }
+                                        onChange={(value) => updateOrderReceiptDate(line.detailId, lote.id, 'fechaFabricacion', value)}
                                         disabled={!line.include}
                                       />
                                     </div>
                                     <div className="space-y-1.5">
                                       <label className="text-sm font-medium">Fecha vencimiento</label>
-                                      <Input
-                                        type="date"
+                                      <ReceiptDatePicker
                                         value={lote.fechaVencimiento}
-                                        onChange={(event) =>
-                                          updateOrderReceiptDraft(line.detailId, null, {
-                                            loteId: lote.id,
-                                            lotePatch: { fechaVencimiento: event.target.value },
-                                          })
-                                        }
+                                        onChange={(value) => updateOrderReceiptDate(line.detailId, lote.id, 'fechaVencimiento', value)}
                                         disabled={!line.include}
                                       />
                                     </div>
@@ -3785,7 +3881,7 @@ export function ComprasPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
@@ -3925,7 +4021,7 @@ export function ComprasPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
@@ -4119,7 +4215,7 @@ export function ComprasPage() {
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>

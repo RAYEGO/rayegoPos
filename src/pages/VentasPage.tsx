@@ -4,6 +4,8 @@ import { Controller, useFieldArray, useForm, useWatch, type UseFormReturn } from
 import { z } from 'zod'
 import {
   ArrowLeftRight,
+  ArrowLeft,
+  ArrowRight,
   AlertTriangle,
   BadgeCheck,
   Ban,
@@ -684,6 +686,7 @@ export function VentasPage() {
   const [isLoading, setIsLoading] = useState(false)
   const [cartItems, setCartItems] = useState<LocalCartItem[]>([])
   const [isCartPanelOpen, setIsCartPanelOpen] = useState(false)
+  const [cartStep, setCartStep] = useState<'products' | 'checkout'>('products')
   const [isReceiptDialogOpen, setIsReceiptDialogOpen] = useState(false)
   const [receiptSale, setReceiptSale] = useState<{ id: string; code: string } | null>(null)
   const [receiptPayload, setReceiptPayload] = useState<SaleReceiptResponse | null>(null)
@@ -711,8 +714,10 @@ export function VentasPage() {
     accessToken: string
     promise: Promise<'active' | 'missing' | 'error'>
   } | null>(null)
-  const [showSaleObservaciones, setShowSaleObservaciones] = useState(false)
-  const [expandedCartDiscounts, setExpandedCartDiscounts] = useState<Record<string, boolean>>({})
+  const [isSaleObservacionesDialogOpen, setIsSaleObservacionesDialogOpen] = useState(false)
+  const [saleObservacionesDraft, setSaleObservacionesDraft] = useState('')
+  const [isCartDiscountExpanded, setIsCartDiscountExpanded] = useState(false)
+  const [cartDiscountPercent, setCartDiscountPercent] = useState(0)
   const [cartPulseNonce, setCartPulseNonce] = useState(0)
   const [isCartJustAdded, setIsCartJustAdded] = useState(false)
   const [isVentaRapidaSubmittingAnim, setIsVentaRapidaSubmittingAnim] = useState(false)
@@ -972,6 +977,9 @@ export function VentasPage() {
   useEffect(() => {
     if (cartItems.length === 0) {
       setIsCartPanelOpen(false)
+      setCartStep('products')
+      setIsCartDiscountExpanded(false)
+      setCartDiscountPercent(0)
       replacePayments([emptyCheckoutPayment])
       setWalletAmount(0)
       checkoutForm.setValue('tipoComprobante', defaultCheckoutFormValues.tipoComprobante)
@@ -1471,7 +1479,7 @@ export function VentasPage() {
     setCartItems((current) => current.filter((item) => item.cartKey !== cartKey))
   }
 
-  function applyCartItemDiscountPercent(cartKey: string, rawPercent: number): boolean {
+  function applyCartDiscountPercent(rawPercent: number): boolean {
     const percent = Number.isFinite(rawPercent) ? rawPercent : 0
     if (percent < 0) {
       toast.error('El descuento no puede ser negativo.')
@@ -1488,27 +1496,32 @@ export function VentasPage() {
       return false
     }
 
-    let success = false
-    setCartItems((current) =>
-      current.map((item) => {
-        if (item.cartKey !== cartKey) return item
+    let validationMessage: string | null = null
+    const updatedItems = cartItems.map((item) => {
         const gross = item.quantity * getCartItemUnitPrice(item)
         const discountAmount = percentToDiscountAmount({ percent, grossAmount: gross })
-        if (discountAmount > gross) return item
+        if (discountAmount > gross) {
+          validationMessage = 'El descuento no puede superar el total de la compra.'
+          return item
+        }
         const validation = validateLineDiscountPercent({
           grossAmount: gross,
           discountAmount,
           cap: discountCap,
         })
         if (!validation.valid && validation.message) {
-          toast.error(validation.message)
+          validationMessage = validation.message
           return item
         }
-        success = true
         return { ...item, discountTotal: discountAmount }
-      }),
-    )
-    return success
+      })
+    if (validationMessage) {
+      toast.error(validationMessage)
+      return false
+    }
+    setCartItems(updatedItems)
+    setCartDiscountPercent(percent)
+    return true
   }
 
   function openCartPanel() {
@@ -1518,7 +1531,6 @@ export function VentasPage() {
     }
 
     const savedPayments = checkoutForm.getValues('payments')
-    setShowSaleObservaciones(Boolean(checkoutForm.getValues('observaciones')))
     const savedPaymentNotes: Record<number, boolean> = {}
     savedPayments.forEach((payment, index) => {
       if (payment.observaciones) savedPaymentNotes[index] = true
@@ -1526,7 +1538,8 @@ export function VentasPage() {
     setExpandedPaymentNotes(savedPaymentNotes)
 
     setIsCartPanelOpen(true)
-    setExpandedCartDiscounts({})
+    setCartStep('products')
+    setIsCartDiscountExpanded(false)
   }
 
   async function handleCreateSale(values: SaleCheckoutFormValues) {
@@ -1737,7 +1750,7 @@ export function VentasPage() {
       }
       setCartItems([])
       setIsCartPanelOpen(false)
-      setExpandedCartDiscounts({})
+      setIsCartDiscountExpanded(false)
       setSelectedCustomerSnapshot(null)
       setWalletAmount(0)
       checkoutForm.reset(defaultCheckoutFormValues)
@@ -2434,7 +2447,9 @@ export function VentasPage() {
         <SidePanelContent className="p-0">
           <form
             className="flex h-full flex-col"
-            onSubmit={checkoutForm.handleSubmit(handleCreateSale)}
+            onSubmit={cartStep === 'products'
+              ? (event) => event.preventDefault()
+              : checkoutForm.handleSubmit(handleCreateSale)}
           >
             <div className="flex items-center justify-between gap-4 border-b bg-popover px-4 py-3 sm:px-6">
               <div className="space-y-1">
@@ -2443,11 +2458,12 @@ export function VentasPage() {
                   <p className="text-base font-semibold text-foreground">Carrito</p>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {cartMetrics.itemCount} {cartMetrics.itemCount === 1 ? 'producto' : 'productos'}
+                  Paso {cartStep === 'products' ? '1 de 2 · Productos' : '2 de 2 · Datos de venta y pagos'}
+                  {' · '}{cartMetrics.itemCount} {cartMetrics.itemCount === 1 ? 'producto' : 'productos'}
                 </p>
               </div>
               <SidePanelClose asChild>
-                <Button type="button" variant="ghost" size="icon" className="h-9 w-9">
+                <Button type="button" variant="ghost" size="icon" className="h-11 w-11">
                   <X className="h-4 w-4" />
                   <span className="sr-only">Cerrar</span>
                 </Button>
@@ -2456,6 +2472,7 @@ export function VentasPage() {
 
             <div className="flex-1 overflow-y-auto px-4 py-3 sm:px-6 sm:py-4">
               <div className="grid gap-3">
+                {cartStep === 'products' && (
                 <Card className="p-3 sm:p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <p className="font-medium text-foreground">Productos</p>
@@ -2485,21 +2502,18 @@ export function VentasPage() {
                       </p>
                     </div>
                   ) : (
-                    <div className="mt-3 space-y-2">
+                    <div className="mt-3 space-y-3">
                       {cartItems.map((item) => {
                         const lineGross = Number(
                           (item.quantity * getCartItemUnitPrice(item)).toFixed(2),
                         )
-                        const discountAppliedPercent = discountAmountToPercent({
-                          discountAmount: item.discountTotal,
-                          grossAmount: lineGross,
-                        })
                         const lineFinal = Number((lineGross - item.discountTotal).toFixed(2))
-                        const percentDisabled =
-                          discountCap.admin === false && discountCap.cap <= 0
 
                         return (
-                          <div key={item.cartKey} className="rounded-lg border p-2.5 sm:p-3">
+                          <div
+                            key={item.cartKey}
+                            className="rounded-xl border-2 border-border/80 bg-muted/20 p-3 shadow-sm sm:p-4"
+                          >
                             <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -2535,12 +2549,6 @@ export function VentasPage() {
                                     Lote: {item.suggestedLotCode}
                                   </p>
                                 ) : null}
-                                {item.discountTotal > 0 ? (
-                                  <p className="mt-1 text-[11px] font-medium text-destructive tabular-nums">
-                                    Descuento {discountAppliedPercent.toFixed(2)}% · -
-                                    {formatCurrency(item.discountTotal)}
-                                  </p>
-                                ) : null}
                               </div>
                             </div>
 
@@ -2558,7 +2566,7 @@ export function VentasPage() {
                                           type="button"
                                           size="sm"
                                           variant={isSelected ? 'primary' : 'outline'}
-                                          className="min-h-9 h-auto max-w-full whitespace-normal px-2.5 py-1 text-xs"
+                                          className="min-h-11 h-auto max-w-full whitespace-normal px-2.5 py-2 text-xs"
                                           aria-pressed={isSelected}
                                           onClick={() => {
                                             if (!isSelected) updateCartPresentation(item.cartKey, option.id)
@@ -2581,7 +2589,7 @@ export function VentasPage() {
                                     type="button"
                                     variant="outline"
                                     size="icon"
-                                    className="h-8 w-8"
+                                    className="h-11 w-11"
                                     aria-label={`Reducir cantidad de ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
                                     onClick={() => updateCartQuantity(item.cartKey, item.quantity - 1)}
                                   >
@@ -2599,14 +2607,14 @@ export function VentasPage() {
                                         Number(event.target.value || item.quantity),
                                       )
                                     }
-                                    className="h-8 w-14 text-center"
+                                    className="h-11 w-14 text-center"
                                     aria-label={`Cantidad de ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
                                   />
                                   <Button
                                     type="button"
                                     variant="outline"
                                     size="icon"
-                                    className="h-8 w-8"
+                                    className="h-11 w-11"
                                     aria-label={`Aumentar cantidad de ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
                                     onClick={() => updateCartQuantity(item.cartKey, item.quantity + 1)}
                                     disabled={item.quantity >= getCartItemMax(item)}
@@ -2631,7 +2639,7 @@ export function VentasPage() {
                                       type="button"
                                       size="sm"
                                       variant={item.afectacionIgv === value ? 'primary' : 'outline'}
-                                      className="h-8"
+                                      className="min-h-9 h-9 px-2.5 text-xs"
                                       aria-pressed={item.afectacionIgv === value}
                                       onClick={() => updateCartTax(item.cartKey, { afectacionIgv: value })}
                                     >
@@ -2652,7 +2660,7 @@ export function VentasPage() {
                                     inputMode="decimal"
                                     value={item.porcentajeImpuesto}
                                     onChange={(event) => updateCartTax(item.cartKey, { porcentajeImpuesto: Number(event.target.value) })}
-                                    className="h-8"
+                                    className="h-11"
                                   />
                                 </div>
                               ) : null}
@@ -2661,108 +2669,89 @@ export function VentasPage() {
                                   ? `IGV incluido: ${formatCurrency(getCartItemTaxAmount(item))}`
                                   : item.afectacionIgv === 'EXONERADO' ? 'Operación exonerada de IGV' : 'Operación inafecta de IGV'}
                               </p>
-                            </div>
-
-                            <div className="mt-2 flex items-center justify-between gap-2 border-t pt-2">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-9 gap-1.5 border-primary/40 px-2.5 text-xs text-primary hover:bg-primary/5"
-                                disabled={percentDisabled}
-                                aria-expanded={Boolean(expandedCartDiscounts[item.cartKey])}
-                                onClick={() =>
-                                  setExpandedCartDiscounts((current) => ({
-                                    ...current,
-                                    [item.cartKey]: !current[item.cartKey],
-                                  }))
-                                }
-                              >
-                                <Percent aria-hidden="true" />
-                                {expandedCartDiscounts[item.cartKey]
-                                  ? 'Ocultar descuento'
-                                  : item.discountTotal > 0
-                                    ? `Editar descuento (${discountAppliedPercent.toFixed(2)}%)`
-                                    : 'Aplicar descuento'}
-                              </Button>
                               <Button
                                 type="button"
                                 variant="ghost"
                                 size="icon"
-                                className="h-8 w-8"
+                                className="ml-auto h-9 w-9 shrink-0"
                                 aria-label={`Quitar ${isLocalCartProductoRegistrado(item) ? item.name : item.descripcion}`}
                                 onClick={() => removeFromCart(item.cartKey)}
                               >
-                                <Trash2 className="h-4 w-4" />
+                                <Trash2 className="h-4 w-4" aria-hidden="true" />
                               </Button>
                             </div>
 
-                            {expandedCartDiscounts[item.cartKey] ? (
-                              <div className="mt-2 rounded-lg bg-muted/30 p-2.5">
-                                <Label
-                                  htmlFor={`cart-discount-${item.cartKey}`}
-                                  className="text-xs font-medium"
-                                >
-                                  Descuento por línea
-                                </Label>
-                                <div className="mt-1.5 flex items-center gap-2">
-                                  <div className="relative w-full max-w-[240px]">
-                                    <Input
-                                      id={`cart-discount-${item.cartKey}`}
-                                      type="number"
-                                      min={0}
-                                      max={discountCap.admin ? 100 : discountCap.cap}
-                                      step="0.01"
-                                      disabled={percentDisabled}
-                                      defaultValue={discountAppliedPercent}
-                                      onKeyDown={(event) => {
-                                        if (event.key !== 'Enter') return
-                                        applyCartItemDiscountPercent(
-                                          item.cartKey,
-                                          Number(event.currentTarget.value),
-                                        )
-                                      }}
-                                      onBlur={(event) =>
-                                        applyCartItemDiscountPercent(
-                                          item.cartKey,
-                                          Number(event.currentTarget.value),
-                                        )
-                                      }
-                                      className="h-9 pr-10 text-sm"
-                                    />
-                                    <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground tabular-nums">
-                                      %
-                                    </div>
-                                  </div>
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-9"
-                                    disabled={percentDisabled}
-                                    onClick={() => {
-                                      applyCartItemDiscountPercent(item.cartKey, 0)
-                                      const input = document.getElementById(
-                                        `cart-discount-${item.cartKey}`,
-                                      ) as HTMLInputElement | null
-                                      if (input) input.value = '0'
-                                    }}
-                                  >
-                                    Quitar
-                                  </Button>
-                                </div>
-                                <p className="mt-1 text-[11px] text-muted-foreground">
-                                  {discountCapLabel(discountCap)}
-                                </p>
-                              </div>
-                            ) : null}
+
+
+
                           </div>
                         )
                       })}
+                      <div className="rounded-xl border border-primary/30 bg-primary/5 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-medium text-foreground">Descuento general de la compra</p>
+                            <p className="text-xs text-muted-foreground">
+                              Se aplica al total del carrito. Descuento actual: {formatCurrency(cartItems.reduce((sum, item) => sum + item.discountTotal, 0))}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-9 min-h-9 gap-1.5 border-primary/40 px-2.5 text-xs text-primary hover:bg-primary/10"
+                            disabled={discountCap.admin === false && discountCap.cap <= 0}
+                            aria-expanded={isCartDiscountExpanded}
+                            onClick={() => setIsCartDiscountExpanded((current) => !current)}
+                          >
+                            <Percent className="h-3.5 w-3.5" aria-hidden="true" />
+                            {isCartDiscountExpanded ? 'Ocultar' : cartDiscountPercent > 0 ? 'Editar descuento' : 'Aplicar descuento'}
+                          </Button>
+                        </div>
+                        {isCartDiscountExpanded ? (
+                          <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-primary/15 pt-3">
+                            <div className="w-32 space-y-1">
+                              <Label htmlFor="cart-global-discount" className="text-xs">Descuento (%)</Label>
+                              <Input
+                                key={cartDiscountPercent}
+                                id="cart-global-discount"
+                                type="number"
+                                min={0}
+                                max={discountCap.admin ? 100 : discountCap.cap}
+                                step="0.01"
+                                defaultValue={cartDiscountPercent}
+                                className="h-9"
+                                onBlur={(event) => applyCartDiscountPercent(Number(event.currentTarget.value))}
+                                onKeyDown={(event) => {
+                                  if (event.key !== 'Enter') return
+                                  event.preventDefault()
+                                  applyCartDiscountPercent(Number(event.currentTarget.value))
+                                  event.currentTarget.blur()
+                                }}
+                              />
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-9"
+                              onClick={() => applyCartDiscountPercent(0)}
+                            >
+                              Quitar descuento
+                            </Button>
+                            <p className="text-xs text-muted-foreground sm:ml-auto">
+                              {discountCapLabel(discountCap)}
+                            </p>
+                          </div>
+                        ) : null}
+                      </div>
                     </div>
                   )}
                 </Card>
+                )}
 
+                {cartStep === 'checkout' && (
+                <>
                 <Card className="p-3 sm:p-4">
                   <div className="min-w-0">
                       <p className="font-medium text-foreground">Datos de venta</p>
@@ -2780,20 +2769,6 @@ export function VentasPage() {
                   </div>
 
                     <div className="mt-3 space-y-3 border-t pt-3">
-                      {!showSaleObservaciones && !watchedSaleObservaciones ? (
-                        <div className="flex justify-end">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setShowSaleObservaciones(true)}
-                            className="h-8 gap-1.5 px-2"
-                          >
-                            <MessageSquarePlus className="h-3.5 w-3.5" />
-                            <span className="text-xs">Agregar observación</span>
-                          </Button>
-                        </div>
-                      ) : null}
                       <div className="grid gap-3 md:grid-cols-2">
                     <div className="space-y-2 md:col-span-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3148,8 +3123,23 @@ export function VentasPage() {
                       ) : null}
                     </div>
 
-                    <fieldset className="min-w-0 md:col-span-2">
-                      <legend className="mb-2 text-sm font-medium">Tipo de comprobante</legend>
+                    <div className="min-w-0 md:col-span-2">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <Label className="text-sm font-medium">Tipo de comprobante</Label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1.5 px-2.5 text-xs"
+                          onClick={() => {
+                            setSaleObservacionesDraft(checkoutForm.getValues('observaciones') ?? '')
+                            setIsSaleObservacionesDialogOpen(true)
+                          }}
+                        >
+                          <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                          {watchedSaleObservaciones.trim() ? 'Editar observación' : 'Agregar observación'}
+                        </Button>
+                      </div>
                       <Controller
                         control={checkoutForm.control}
                         name="tipoComprobante"
@@ -3193,7 +3183,7 @@ export function VentasPage() {
                           {receiptCustomerError}
                         </p>
                       ) : null}
-                    </fieldset>
+                    </div>
 
                     {electronicReceiptSelected && electronicReceiptBlocked ? (
                       <div
@@ -3206,34 +3196,6 @@ export function VentasPage() {
                             ? `Antes de emitir una boleta o factura, completa en Configuración los datos fiscales: ${options.billingSetup.missingFields.join(', ')}. Puedes cambiar a Ticket mientras tanto.`
                             : 'No se pudo validar la configuración fiscal. Actualiza Ventas para comprobarla. Ticket sigue disponible.'}
                         </p>
-                      </div>
-                    ) : null}
-
-                    {showSaleObservaciones || watchedSaleObservaciones ? (
-                      <div className="space-y-1.5 md:col-span-2">
-                        <div className="flex items-center justify-between">
-                          <label className="text-sm font-medium">Observaciones</label>
-                          {showSaleObservaciones && !watchedSaleObservaciones ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                checkoutForm.setValue('observaciones', '', { shouldDirty: false })
-                                setShowSaleObservaciones(false)
-                              }}
-                              className="h-7 px-2 text-xs"
-                            >
-                              Quitar
-                            </Button>
-                          ) : null}
-                        </div>
-                        <Textarea
-                          {...checkoutForm.register('observaciones')}
-                          placeholder="Notas para receta, despacho o indicaciones internas"
-                          className="min-h-9 h-9 resize-none py-2 leading-5"
-                        />
-                        <FieldError message={checkoutForm.formState.errors.observaciones?.message} />
                       </div>
                     ) : null}
                       </div>
@@ -3342,7 +3304,7 @@ export function VentasPage() {
                                           key={code}
                                           type="button"
                                           variant="outline"
-                                          className={`h-10 gap-1.5 px-2.5 ${isSelected ? selectedClass : ''}`}
+                                          className={`h-11 gap-1.5 px-2.5 ${isSelected ? selectedClass : ''}`}
                                           aria-pressed={isSelected}
                                           disabled={!method || isSubmitting}
                                           onBlur={methodField.onBlur}
@@ -3485,6 +3447,8 @@ export function VentasPage() {
                     </div>
                   ) : null}
                 </Card>
+                </>
+                )}
               </div>
             </div>
 
@@ -3502,35 +3466,103 @@ export function VentasPage() {
                     {formatCurrency(cartMetrics.total)}
                   </p>
                 </div>
-                <Button
-                  type="submit"
-                  variant="success"
-                  className="sm:min-w-[220px]"
-                  disabled={
-                    isSubmitting ||
-                    !cartItems.length ||
-                    Boolean(paymentBlockingMessage) ||
-                    electronicReceiptBlocked
-                  }
-                >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Registrando...
-                    </>
-                  ) : (
-                    <>
-                      <CreditCard className="h-4 w-4" />
-                      Emitir venta
-                    </>
-                  )}
-                </Button>
+                {cartStep === 'products' ? (
+                  <Button
+                    type="button"
+                    variant="success"
+                    className="min-h-11 sm:min-w-[150px]"
+                    disabled={isSubmitting || !cartItems.length}
+                    onClick={() => setCartStep('checkout')}
+                  >
+                    Siguiente
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                ) : (
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setCartStep('products')}
+                      disabled={isSubmitting}
+                    >
+                      <ArrowLeft className="h-4 w-4" />
+                      Volver a productos
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="success"
+                      className="sm:min-w-[220px]"
+                      disabled={
+                        isSubmitting ||
+                        !cartItems.length ||
+                        Boolean(paymentBlockingMessage) ||
+                        electronicReceiptBlocked
+                      }
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Registrando...
+                        </>
+                      ) : (
+                        <>
+                          <CreditCard className="h-4 w-4" />
+                          Emitir venta
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                )}
               </div>
             </div>
           </form>
         </SidePanelContent>
       </SidePanel>
 
+      <Dialog open={isSaleObservacionesDialogOpen} onOpenChange={setIsSaleObservacionesDialogOpen}>
+        <DialogContent className="w-[calc(100vw-2rem)] sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Observación de la venta</DialogTitle>
+            <p className="text-sm text-muted-foreground">Agrega una nota para identificar esta venta. Máximo 255 caracteres.</p>
+          </DialogHeader>
+          <Textarea
+            value={saleObservacionesDraft}
+            onChange={(event) => setSaleObservacionesDraft(event.target.value.slice(0, 255))}
+            placeholder="Escribe una observación (opcional)"
+            className="min-h-28 resize-y"
+            maxLength={255}
+            autoFocus
+          />
+          <p className="text-right text-xs text-muted-foreground">{saleObservacionesDraft.length}/255</p>
+          <DialogFooter className="gap-2 sm:gap-0">
+            {watchedSaleObservaciones.trim() ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  checkoutForm.setValue('observaciones', '', { shouldDirty: true, shouldValidate: true })
+                  setIsSaleObservacionesDialogOpen(false)
+                }}
+              >
+                Quitar observación
+              </Button>
+            ) : null}
+            <Button type="button" variant="outline" onClick={() => setIsSaleObservacionesDialogOpen(false)}>
+              Cancelar
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => {
+                checkoutForm.setValue('observaciones', saleObservacionesDraft.trim(), { shouldDirty: true, shouldValidate: true })
+                setIsSaleObservacionesDialogOpen(false)
+              }}
+            >
+              Guardar observación
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={isVentaRapidaDialogOpen}
         onOpenChange={(nextOpen) => {

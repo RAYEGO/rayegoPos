@@ -119,15 +119,15 @@ export function Topbar({ isSidebarPinned, onOpenNavigation }: TopbarProps) {
 
           <div className={`leading-tight ${isSidebarPinned ? 'hidden' : ''}`}>
             <div className="text-sm font-semibold text-foreground">Rayego POS</div>
-            <div className="text-xs text-muted-foreground">Botica &amp; Farmacia</div>
+            <div className="text-xs text-muted-foreground">Gestión comercial</div>
           </div>
         </div>
 
-        <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-2">
+        <div className="flex min-w-0 flex-1 items-center justify-start gap-2 px-2">
           {environmentStatus ? (
             <div
               className={
-                'inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide ring-1 ' +
+                'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide ring-1 ' +
                 (environmentStatus.kind === 'prod'
                   ? 'bg-rose-500/10 text-rose-700 ring-rose-500/30 dark:text-rose-300'
                   : environmentStatus.kind === 'dev'
@@ -155,21 +155,21 @@ export function Topbar({ isSidebarPinned, onOpenNavigation }: TopbarProps) {
             </div>
           ) : null}
           {isPlatformAdmin ? (
-            <div className="hidden items-center gap-2 rounded-full bg-primary/10 px-3 py-1 text-xs text-primary sm:flex">
+            <div className="hidden min-w-0 max-w-[min(35vw,420px)] items-center gap-2 rounded-full bg-primary/10 px-3 py-1 text-xs text-primary sm:flex">
               <Globe2 className="h-3.5 w-3.5 shrink-0 text-primary" />
-              <span className="truncate font-medium">Rayego POS · Plataforma</span>
+              <span className="min-w-0 truncate font-medium">Rayego POS · Plataforma</span>
             </div>
           ) : session?.user.companyName || session?.user.branchName ? (
-            <div className="hidden items-center gap-2 rounded-full bg-primary/10 px-3 py-1 text-xs text-primary sm:flex">
+            <div className="hidden min-w-0 max-w-[min(35vw,420px)] items-center gap-2 rounded-full bg-primary/10 px-3 py-1 text-xs text-primary sm:flex">
               <Building2 className="h-3.5 w-3.5 shrink-0 text-primary" />
-              <span className="truncate font-medium">
+              <span className="min-w-0 truncate font-medium">
                 {session.user.companyName ?? '—'}
                 {session.user.branchName ? ` · ${session.user.branchName}` : ''}
               </span>
             </div>
           ) : null}
           {session?.user.roleName ? (
-            <div className="hidden max-w-[180px] items-center gap-1 rounded-full bg-muted/70 px-3 py-1 text-xs text-muted-foreground md:flex">
+            <div className="hidden max-w-[180px] shrink-0 items-center gap-1 rounded-full bg-muted/70 px-3 py-1 text-xs text-muted-foreground lg:flex">
               <span className="truncate">{session.user.roleName}</span>
             </div>
           ) : null}
@@ -188,9 +188,14 @@ export function Topbar({ isSidebarPinned, onOpenNavigation }: TopbarProps) {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" variant="ghost" className="gap-2 px-2 sm:px-3">
+              <Button
+                type="button"
+                variant="ghost"
+                className="max-w-[220px] gap-2 px-2 sm:px-3"
+                aria-label={`Mi perfil: ${shortProfileName}`}
+              >
                 <UserRound />
-                <span className="hidden text-sm font-medium md:inline">
+                <span className="hidden truncate text-sm font-medium md:inline">
                   {shortProfileName}
                 </span>
               </Button>

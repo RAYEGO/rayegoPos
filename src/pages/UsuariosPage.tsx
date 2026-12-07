@@ -552,13 +552,13 @@ export function UsuariosPage() {
           </Card>
         }
       >
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 rounded-xl bg-muted/60 p-1 sm:w-auto">
-          <TabsTrigger value="usuarios" className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
+        <TabsList className="flex h-auto w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-xl bg-muted/60 p-1 sm:w-auto">
+          <TabsTrigger value="usuarios" className="min-h-11 inline-flex items-center gap-2 rounded-lg px-4">
             <Users2 className="h-4 w-4" />
             Usuarios
           </TabsTrigger>
           <AuthorizationGate permission="usuarios.manage">
-            <TabsTrigger value="roles" className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
+            <TabsTrigger value="roles" className="min-h-11 inline-flex items-center gap-2 rounded-lg px-4">
               <ShieldCheck className="h-4 w-4" />
               Roles y permisos
             </TabsTrigger>
@@ -566,13 +566,13 @@ export function UsuariosPage() {
           <AuthorizationGate
             permission="auditoria.read"
             fallback={
-              <TabsTrigger value="actividad" disabled className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
+              <TabsTrigger value="actividad" disabled className="min-h-11 inline-flex items-center gap-2 rounded-lg px-4">
                 <Activity className="h-4 w-4" />
                 Actividad
               </TabsTrigger>
             }
           >
-            <TabsTrigger value="actividad" className="min-h-10 inline-flex items-center gap-2 rounded-lg px-4">
+            <TabsTrigger value="actividad" className="min-h-11 inline-flex items-center gap-2 rounded-lg px-4">
               <Activity className="h-4 w-4" />
               Actividad
             </TabsTrigger>

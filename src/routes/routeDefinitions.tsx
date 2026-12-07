@@ -66,7 +66,7 @@ export const authRoutes: AppRouteDefinition[] = [
   {
     path: paths.login,
     component: LoginPage,
-    access: { publicOnly: true },
+    access: { publicOnly: true, allowAuthenticated: true },
   },
   {
     path: paths.forgotPassword,

@@ -318,6 +318,14 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
     const newDeadline = now + settings.idleTimeoutMs
     idleDeadlineRef.current = newDeadline
     lastSharedActivityRef.current = now
+
+    // La actividad debe cerrar un aviso de inactividad incluso si otro evento
+    // llegó hace menos de ACTIVITY_REPORT_COOLDOWN_MS. El cooldown solo limita
+    // escrituras y trabajo repetido; nunca debe dejar corriendo el contador.
+    if (statusRef.current === 'warning' && warningReasonRef.current === 'inactivity') {
+      closeWarningAndReset()
+    }
+
     if (now - lastReportAtRef.current < ACTIVITY_REPORT_COOLDOWN_MS) {
       try {
         const lastSync =
@@ -339,12 +347,6 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       /* ignore */
     }
     setIdleTimeLeftMs(settings.idleTimeoutMs)
-
-    // Cualquier interacción real invalida inmediatamente un aviso de
-    // inactividad, incluso si el puntero está sobre el propio diálogo.
-    if (statusRef.current === 'warning' && warningReasonRef.current === 'inactivity') {
-      closeWarningAndReset()
-    }
 
     if (statusRef.current !== 'expired') {
       void (async () => {
@@ -400,11 +402,20 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       const now = Date.now()
       userAcknowledgedAtRef.current = now
       lastReportAtRef.current = now
+      const snapshotReason = warningReasonRef.current
+
+      // Confirmar actividad solo reinicia el temporizador de inactividad. No
+      // debe renovar credenciales ni cerrar la sesión como efecto secundario.
+      // La renovación de tokens se mantiene separada para avisos de expiración.
+      if (snapshotReason !== 'absolute-expiry') {
+        closeWarningAndReset()
+        return
+      }
+
       const newDeadline = now + settings.idleTimeoutMs
       idleDeadlineRef.current = newDeadline
       lastIdleUpdateRef.current = 0
 
-      const snapshotReason = warningReasonRef.current
       const cur = sessionRef.current
 
       const requiresTokenRefresh = (() => {

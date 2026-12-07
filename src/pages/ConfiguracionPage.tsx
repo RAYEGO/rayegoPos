@@ -2054,37 +2054,37 @@ function ConfiguracionEmpresaPage() {
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as any)}>
         <TabsList className="flex h-auto w-full justify-start gap-1 overflow-x-auto rounded-xl border border-border/70 bg-muted/30 p-2 sm:w-fit">
-          <TabsTrigger value="empresa" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+          <TabsTrigger value="empresa" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
             <Building2 className="h-4 w-4" />Empresa
           </TabsTrigger>
-          {canViewPlanUsage ? <TabsTrigger value="plan" className="min-h-10 shrink-0 gap-2 rounded-lg px-4"><BadgeCheck className="h-4 w-4" />Plan y uso</TabsTrigger> : null}
-          <TabsTrigger value="sucursales" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+          {canViewPlanUsage ? <TabsTrigger value="plan" className="min-h-11 shrink-0 gap-2 rounded-lg px-4"><BadgeCheck className="h-4 w-4" />Plan y uso</TabsTrigger> : null}
+          <TabsTrigger value="sucursales" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
             <GitBranch className="h-4 w-4" />Sucursales
           </TabsTrigger>
-          {!isPlatformAdmin ? <TabsTrigger value="implementacion" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+          {!isPlatformAdmin ? <TabsTrigger value="implementacion" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
             <Upload className="h-4 w-4" />Implementación
           </TabsTrigger> : null}
-          {!isPlatformAdmin ? <TabsTrigger value="inventario" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+          {!isPlatformAdmin ? <TabsTrigger value="inventario" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
             <Package className="h-4 w-4" />Inventario
           </TabsTrigger> : null}
           {canUseImplementationTools ? (
-            <TabsTrigger value="herramientas" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <TabsTrigger value="herramientas" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
               <Wrench className="h-4 w-4" />
               Herramientas del sistema
             </TabsTrigger>
           ) : null}
           {hasEquiposTypesTab ? (
-            <TabsTrigger value="rt-tipos-equipo" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <TabsTrigger value="rt-tipos-equipo" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
               <Wrench className="h-4 w-4" />Tipos de equipo
             </TabsTrigger>
           ) : null}
           {hasServiceTypesTab ? (
-            <TabsTrigger value="rt-tipos-servicio" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <TabsTrigger value="rt-tipos-servicio" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
               <Wrench className="h-4 w-4" />Tipos de servicio
             </TabsTrigger>
           ) : null}
           {hasRTGeneralTab ? (
-            <TabsTrigger value="rt-general" className="min-h-10 shrink-0 gap-2 rounded-lg px-4">
+            <TabsTrigger value="rt-general" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
               <Wrench className="h-4 w-4" />Servicio Técnico
             </TabsTrigger>
           ) : null}
