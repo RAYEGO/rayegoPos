@@ -170,7 +170,7 @@ export const SidePanelContent = React.forwardRef<
             type="button"
             variant="ghost"
             size="icon"
-            className="absolute right-3 top-3 h-9 w-9"
+            className="absolute right-3 top-3 h-11 w-11"
           >
             <X />
             <span className="sr-only">Cerrar</span>

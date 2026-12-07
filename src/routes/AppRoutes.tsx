@@ -16,14 +16,22 @@ export function AppRoutes() {
         <Route index element={<LandingPage />} />
       </Route>
 
-      <Route element={<RouteAccessMiddleware access={{ publicOnly: true }} />}>
-        <Route element={<AuthLayout />}>
-          {authRoutes.map((route) => {
-            const Component = route.component
+      <Route element={<AuthLayout />}>
+        {authRoutes.map((route) => {
+          const Component = route.component
 
-            return <Route key={route.path} path={route.path} element={<Component />} />
-          })}
-        </Route>
+          return (
+            <Route
+              key={route.path}
+              path={route.path}
+              element={(
+                <RouteAccessMiddleware access={route.access}>
+                  <Component />
+                </RouteAccessMiddleware>
+              )}
+            />
+          )
+        })}
       </Route>
 
       <Route element={<RouteAccessMiddleware access={{ requiresAuth: true }} />}>

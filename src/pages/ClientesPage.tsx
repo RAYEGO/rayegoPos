@@ -938,10 +938,10 @@ export function ClientesPage() {
         className="w-full"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <TabsList className="h-auto max-w-full flex-wrap justify-start gap-1 rounded-lg border p-1">
-            <TabsTrigger value="padron" className="min-h-10 gap-2"><Users className="h-4 w-4" />Padrón</TabsTrigger>
-            <TabsTrigger value="historial-compras" className="min-h-10 gap-2"><History className="h-4 w-4" />Historial de compras</TabsTrigger>
-            <TabsTrigger value="estado-cuenta" className="min-h-10 gap-2"><Wallet className="h-4 w-4" />Estado de cuenta</TabsTrigger>
+          <TabsList className="h-auto max-w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-lg border p-1">
+            <TabsTrigger value="padron" className="min-h-11 gap-2"><Users className="h-4 w-4" />Padrón</TabsTrigger>
+            <TabsTrigger value="historial-compras" className="min-h-11 gap-2"><History className="h-4 w-4" />Historial de compras</TabsTrigger>
+            <TabsTrigger value="estado-cuenta" className="min-h-11 gap-2"><Wallet className="h-4 w-4" />Estado de cuenta</TabsTrigger>
             {hasEquiposTab ? (
               <TabsTrigger value="equipos-cliente">
                 <MonitorCog className="mr-1 h-4 w-4" /> Equipos
@@ -963,7 +963,7 @@ export function ClientesPage() {
               </TabsTrigger>
             ) : null}
           </TabsList>
-          <Button type="button" size="sm" onClick={openCreateDialog}>
+          <Button type="button" size="sm" className="min-h-11" onClick={openCreateDialog}>
             <Plus className="h-4 w-4 mr-1" />
             Nuevo cliente
           </Button>
@@ -989,7 +989,7 @@ export function ClientesPage() {
                   setStatusFilter(value as 'todos' | CustomerStatusFilter)
                 }
               >
-                <SelectTrigger>
+                <SelectTrigger className="min-h-11">
                   <SelectValue placeholder="Estado" />
                 </SelectTrigger>
                 <SelectContent>

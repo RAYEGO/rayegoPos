@@ -714,12 +714,12 @@ export function InventarioPage() {
       )}
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as InventoryTab)}>
-        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-1 rounded-lg border p-1">
-          <TabsTrigger value="lotes" className="min-h-10 gap-2"><Boxes className="h-4 w-4" />Stock por lotes</TabsTrigger>
-          <TabsTrigger value="movimientos" className="min-h-10 gap-2"><History className="h-4 w-4" />Movimientos</TabsTrigger>
-          <TabsTrigger value="alertas" className="min-h-10 gap-2"><TriangleAlert className="h-4 w-4" />Alertas y rotación</TabsTrigger>
+        <TabsList className="h-auto max-w-full flex-nowrap justify-start gap-1 overflow-x-auto rounded-lg border p-1">
+          <TabsTrigger value="lotes" className="min-h-11 gap-2"><Boxes className="h-4 w-4" />Stock por lotes</TabsTrigger>
+          <TabsTrigger value="movimientos" className="min-h-11 gap-2"><History className="h-4 w-4" />Movimientos</TabsTrigger>
+          <TabsTrigger value="alertas" className="min-h-11 gap-2"><TriangleAlert className="h-4 w-4" />Alertas y rotación</TabsTrigger>
           {hasConsumoRTTab ? (
-            <TabsTrigger value="consumo-rt" className="min-h-10">
+            <TabsTrigger value="consumo-rt" className="min-h-11">
               <Wrench className="mr-1 h-4 w-4" /> Consumo ST
             </TabsTrigger>
           ) : null}

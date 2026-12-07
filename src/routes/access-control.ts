@@ -8,6 +8,7 @@ import {
 export type RouteAccess = {
   requiresAuth?: boolean
   publicOnly?: boolean
+  allowAuthenticated?: boolean
   allowedRoles?: AuthRole[]
   allowedPermissions?: AuthPermission[]
   match?: 'any' | 'all'
@@ -88,7 +89,7 @@ export function evaluateRouteAccess(
   session: AuthSession | null,
   access: RouteAccess,
 ): AccessDecision {
-  if (access.publicOnly && session) {
+  if (access.publicOnly && session && !access.allowAuthenticated) {
     return { allowed: false, reason: 'public-only' }
   }
 

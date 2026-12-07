@@ -1899,9 +1899,9 @@ export function ProductosPage() {
             className="w-full"
           >
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-              <TabsList className="h-auto flex-wrap gap-1 rounded-lg border p-1">
-                <TabsTrigger value="catalogo" className="min-h-10 gap-2"><Package className="h-4 w-4" />Catálogo</TabsTrigger>
-                <TabsTrigger value="maestros" className="min-h-10 gap-2"><Layers className="h-4 w-4" />Maestros</TabsTrigger>
+              <TabsList className="h-auto flex-nowrap gap-1 overflow-x-auto rounded-lg border p-1">
+                <TabsTrigger value="catalogo" className="min-h-11 gap-2"><Package className="h-4 w-4" />Catálogo</TabsTrigger>
+                <TabsTrigger value="maestros" className="min-h-11 gap-2"><Layers className="h-4 w-4" />Maestros</TabsTrigger>
               </TabsList>
               <div className="ml-auto flex items-center gap-2">
                 {canCreateProduct ? (

@@ -1794,7 +1794,7 @@ export function CajaPage() {
         className="w-full"
       >
         {canSuperviseTurns || canConsultFunds || canCreateCashRegisters ? (
-        <TabsList className="h-auto flex-wrap justify-start gap-1">
+        <TabsList className="h-auto flex-nowrap justify-start gap-1 overflow-x-auto">
           <TabsTrigger value="caja" disabled={fundsBusy || isRegisterSubmitting}>Caja</TabsTrigger>
           {canConsultFunds ? <TabsTrigger value="fondos" disabled={fundsBusy || isRegisterSubmitting}>Fondos</TabsTrigger> : null}
           {canCreateCashRegisters ? <TabsTrigger value="administracion" disabled={fundsBusy || isRegisterSubmitting}>Administración</TabsTrigger> : null}
@@ -1848,7 +1848,7 @@ export function CajaPage() {
             }}
             className="w-full"
           >
-            <TabsList className="h-auto flex-wrap justify-start gap-1">
+            <TabsList className="h-auto flex-nowrap justify-start gap-1 overflow-x-auto">
               <TabsTrigger value="operacion">Operación</TabsTrigger>
               {canSuperviseTurns ? <TabsTrigger value="turnos">Turnos</TabsTrigger> : null}
               {canSuperviseTurns ? <TabsTrigger value="historial">Historial</TabsTrigger> : null}
@@ -2288,7 +2288,7 @@ export function CajaPage() {
           </div>
 
           <Tabs value={detailTab} onValueChange={(value) => setDetailTab(value as any)} className="mt-6">
-            <TabsList className={`sticky top-0 z-20 grid h-auto w-full gap-1 sm:h-10 sm:w-fit ${hasOSTab ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}>
+            <TabsList className={`sticky top-0 z-20 grid h-auto w-full gap-1 sm:h-11 sm:w-fit ${hasOSTab ? 'grid-cols-3 sm:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}>
               <TabsTrigger value="resumen">Resumen</TabsTrigger>
               <TabsTrigger value="movimientos">Movimientos</TabsTrigger>
               <TabsTrigger value="conciliacion">Conciliación</TabsTrigger>

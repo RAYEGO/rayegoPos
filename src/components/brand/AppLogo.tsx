@@ -39,7 +39,7 @@ export function AppLogo({ variant, className }: AppLogoProps) {
       >
         <img
           src="/rayego-logo.png"
-          alt="Logo Rayego POS Botica y Farmacia"
+          alt="Logo Rayego POS"
           className={cn(
             'h-full w-full object-contain',
             isSidebar ? 'hidden' : '',
@@ -53,7 +53,7 @@ export function AppLogo({ variant, className }: AppLogoProps) {
             Rayego POS
           </div>
           <div className="text-xs text-primary-foreground/75 dark:text-slate-300">
-            Botica &amp; Farmacia
+            Gestión comercial
           </div>
         </div>
       )}
