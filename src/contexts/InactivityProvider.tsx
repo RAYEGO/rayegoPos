@@ -404,14 +404,9 @@ export function InactivityProvider({ children }: { children: React.ReactNode }) 
       lastReportAtRef.current = now
       const snapshotReason = warningReasonRef.current
 
-      // Confirmar actividad solo reinicia el temporizador de inactividad. No
-      // debe renovar credenciales ni cerrar la sesión como efecto secundario.
-      // La renovación de tokens se mantiene separada para avisos de expiración.
-      if (snapshotReason !== 'absolute-expiry') {
-        closeWarningAndReset()
-        return
-      }
-
+      // Confirmar actividad reinicia el temporizador. Si el token de acceso
+      // está cerca de vencer, también se renueva para evitar que la siguiente
+      // solicitud a la API cierre la sesión silenciosamente.
       const newDeadline = now + settings.idleTimeoutMs
       idleDeadlineRef.current = newDeadline
       lastIdleUpdateRef.current = 0
