@@ -17,6 +17,7 @@ import {
   Users,
   History,
   Wallet,
+  Award,
   RefreshCw,
   ChevronLeft,
   ChevronRight,
@@ -339,6 +340,9 @@ export function ClientesPage() {
   const [isPaymentSubmitting, setIsPaymentSubmitting] = useState(false)
   const [isWalletDialogOpen, setIsWalletDialogOpen] = useState(false)
   const [isWalletSubmitting, setIsWalletSubmitting] = useState(false)
+  const [isLoyaltyRedeemDialogOpen, setIsLoyaltyRedeemDialogOpen] = useState(false)
+  const [loyaltyRedeemPoints, setLoyaltyRedeemPoints] = useState('')
+  const [isLoyaltyRedeemSubmitting, setIsLoyaltyRedeemSubmitting] = useState(false)
   const paymentAmountInputRef = useRef<HTMLInputElement | null>(null)
 
   // ================ RayegoTech: tabs RT por cliente ================
@@ -829,6 +833,42 @@ export function ClientesPage() {
       toast.error(getApiErrorMessage(nextError))
     } finally {
       setIsWalletSubmitting(false)
+    }
+  }
+
+  async function handleRedeemLoyaltyPoints() {
+    if (!selectedCustomerId || !accessToken || !accountStatement) return
+    const points = Number(loyaltyRedeemPoints)
+    const pointsPerSole = accountStatement.loyalty.redemptionPointsPerSole
+    const amount = Math.floor((points * 100) / pointsPerSole) / 100
+    if (!Number.isSafeInteger(points) || points <= 0) {
+      toast.error('Ingresa una cantidad entera de puntos mayor que cero.')
+      return
+    }
+    if (points > accountStatement.loyalty.balance) {
+      toast.error('La cantidad supera los puntos disponibles en tus sucursales autorizadas.')
+      return
+    }
+    if (amount < 0.01) {
+      toast.error(`Se necesitan al menos ${pointsPerSole} puntos para canjear S/ 1.00.`)
+      return
+    }
+
+    setIsLoyaltyRedeemSubmitting(true)
+    try {
+      const response = await customersService.redeemLoyaltyPoints(accessToken, selectedCustomerId, points)
+      toast.success(`${points.toLocaleString('es-PE')} puntos canjeados por ${formatCurrency(response.amount)} de saldo a favor.`)
+      setIsLoyaltyRedeemDialogOpen(false)
+      setLoyaltyRedeemPoints('')
+      await Promise.all([loadAccountStatement(selectedCustomerId), loadDashboard()])
+    } catch (nextError) {
+      if (nextError instanceof ApiError && nextError.status === 401) {
+        await handleUnauthorized()
+        return
+      }
+      toast.error(getApiErrorMessage(nextError))
+    } finally {
+      setIsLoyaltyRedeemSubmitting(false)
     }
   }
 
@@ -1431,6 +1471,80 @@ export function ClientesPage() {
                 </Card>
               </div>
 
+              <Card className="border-violet-200 p-4 dark:border-violet-900">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <span className="rounded-lg bg-violet-100 p-2 text-violet-700 dark:bg-violet-950 dark:text-violet-300">
+                      <Award className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <p className="text-sm font-medium">Puntos de fidelización</p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {accountStatement.loyalty.enabled
+                          ? accountStatement.loyalty.enrolled
+                            ? `Participa en el programa · ${accountStatement.loyalty.pointsPerSole} punto(s) por cada S/ 1 en compras pagadas.`
+                            : 'El programa está activo, pero este cliente no participa.'
+                          : 'El programa de puntos está desactivado para esta empresa.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    <div className="text-right">
+                      <p className="text-2xl font-semibold text-violet-700 dark:text-violet-300">
+                        {accountStatement.loyalty.balance.toLocaleString('es-PE')}
+                      </p>
+                      <p className="text-xs text-muted-foreground">puntos disponibles</p>
+                    </div>
+                    {accountStatement.loyalty.enabled && accountStatement.loyalty.enrolled ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => {
+                          setLoyaltyRedeemPoints('')
+                          setIsLoyaltyRedeemDialogOpen(true)
+                        }}
+                        disabled={accountStatementLoading || accountStatement.loyalty.balance < accountStatement.loyalty.redemptionPointsPerSole}
+                      >
+                        <Award className="mr-1.5 h-4 w-4" /> Canjear puntos
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                {accountStatement.loyalty.enrolled && accountStatement.loyalty.enabled ? (
+                  <div className="mt-4 border-t pt-3">
+                    <p className="mb-2 text-xs font-medium text-muted-foreground">Movimientos recientes</p>
+                    {accountStatement.loyalty.movements.length ? (
+                      <div className="space-y-2">
+                        {accountStatement.loyalty.movements.slice(0, 10).map((movement) => {
+                          const label = {
+                            GANADOS: 'Puntos ganados',
+                            REVERSO: 'Reverso de puntos',
+                            CANJE: 'Canje de puntos',
+                            AJUSTE: 'Ajuste de puntos',
+                          }[movement.type]
+                          return (
+                            <div key={movement.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg bg-muted/40 px-3 py-2 text-sm">
+                              <div className="min-w-0">
+                                <p className="font-medium text-foreground">{label}</p>
+                                <p className="text-xs text-muted-foreground">
+                                  {formatDateTime(movement.createdAt)} · {movement.branchName}
+                                  {movement.reference ? ` · ${movement.reference}` : ''}
+                                </p>
+                              </div>
+                              <span className={movement.points < 0 ? 'font-semibold text-rose-600' : 'font-semibold text-emerald-700 dark:text-emerald-300'}>
+                                {movement.points > 0 ? '+' : ''}{movement.points} pts
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">Aún no tiene movimientos de puntos.</p>
+                    )}
+                  </div>
+                ) : null}
+              </Card>
+
               <Card className="border-emerald-200 p-4 dark:border-emerald-900">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-start gap-3">
@@ -1549,7 +1663,7 @@ export function ClientesPage() {
                         <TableRow key={movement.id}>
                           <TableCell className="text-muted-foreground">{formatDateTime(movement.createdAt)}</TableCell>
                           <TableCell>
-                            <span className="font-medium">{{ RECARGA: 'Recarga', CONSUMO: 'Compra', DEVOLUCION: 'Devolución', AJUSTE: 'Ajuste' }[movement.type]}</span>
+                            <span className="font-medium">{{ RECARGA: 'Recarga', CONSUMO: 'Compra', DEVOLUCION: 'Devolución', AJUSTE: movement.reference?.includes('Canje fidelización') ? 'Canje de puntos' : 'Ajuste' }[movement.type]}</span>
                             {movement.reference ? <span className="block text-xs text-muted-foreground">{movement.reference}</span> : null}
                           </TableCell>
                           <TableCell className="text-muted-foreground">{movement.paymentMethodName ?? 'Saldo a favor'}</TableCell>
@@ -2217,6 +2331,57 @@ export function ClientesPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={isLoyaltyRedeemDialogOpen} onOpenChange={(open) => {
+        setIsLoyaltyRedeemDialogOpen(open)
+        if (!open && !isLoyaltyRedeemSubmitting) setLoyaltyRedeemPoints('')
+      }}>
+        <DialogContent className="flex max-h-[calc(100vh-40px)] flex-col gap-0 overflow-hidden !p-0 sm:max-w-[480px]">
+          <DialogHeader className="flex-shrink-0 border-b bg-popover px-6 py-4">
+            <DialogTitle>Canjear puntos</DialogTitle>
+            <DialogDescription>El valor se convertirá en saldo a favor para usarlo en una próxima venta. No genera un movimiento de caja.</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">
+            <div className="rounded-lg border bg-muted/30 p-3 text-sm">
+              <p><span className="text-muted-foreground">Puntos disponibles en tu alcance: </span><strong>{(accountStatement?.loyalty.balance ?? 0).toLocaleString('es-PE')}</strong></p>
+              <p className="mt-1"><span className="text-muted-foreground">Conversión: </span><strong>{accountStatement?.loyalty.redemptionPointsPerSole ?? 100} puntos = S/ 1.00</strong></p>
+            </div>
+            <div className="space-y-2">
+              <label htmlFor="loyalty-redeem-points" className="text-sm font-medium">Puntos a canjear</label>
+              <Input
+                id="loyalty-redeem-points"
+                type="number"
+                inputMode="numeric"
+                min={accountStatement?.loyalty.redemptionPointsPerSole ?? 100}
+                max={accountStatement?.loyalty.balance ?? 0}
+                step="1"
+                value={loyaltyRedeemPoints}
+                onChange={(event) => setLoyaltyRedeemPoints(event.target.value)}
+                disabled={isLoyaltyRedeemSubmitting}
+                autoFocus
+              />
+            </div>
+            <div className="rounded-lg border border-violet-200 bg-violet-50 p-4 dark:border-violet-900 dark:bg-violet-950/40">
+              <p className="text-sm text-muted-foreground">Se agregará al saldo a favor</p>
+              <p className="mt-1 text-2xl font-semibold text-violet-800 dark:text-violet-200">
+                {formatCurrency(Math.floor((Number(loyaltyRedeemPoints) * 100) / (accountStatement?.loyalty.redemptionPointsPerSole ?? 100)) / 100)}
+              </p>
+              <p className="mt-2 text-xs text-muted-foreground">Saldo actual: {formatCurrency(accountStatement?.summary.prepaidBalance ?? 0)}</p>
+            </div>
+          </div>
+          <DialogFooter className="flex-shrink-0 gap-2 border-t bg-popover px-6 py-4">
+            <Button type="button" variant="outline" disabled={isLoyaltyRedeemSubmitting} onClick={() => setIsLoyaltyRedeemDialogOpen(false)}>Cancelar</Button>
+            <Button
+              type="button"
+              variant="success"
+              disabled={isLoyaltyRedeemSubmitting || !loyaltyRedeemPoints || Number(loyaltyRedeemPoints) < (accountStatement?.loyalty.redemptionPointsPerSole ?? 100) || Number(loyaltyRedeemPoints) > (accountStatement?.loyalty.balance ?? 0) || !Number.isSafeInteger(Number(loyaltyRedeemPoints))}
+              onClick={() => void handleRedeemLoyaltyPoints()}
+            >
+              {isLoyaltyRedeemSubmitting ? <><Loader className="mr-2 h-4 w-4" />Canjeando...</> : 'Canjear y agregar saldo'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

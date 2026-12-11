@@ -44,6 +44,7 @@ import {
 } from '../cashier/turnos.service.js'
 import { getXmlPeruSignedXml, refreshXmlPeruSaleStatus, retryXmlPeruSale, sendXmlPeruSale } from './xmlperu-emission.service.js'
 import { issueXmlPeruCreditNote, refreshXmlPeruCreditNote } from './xmlperu-credit-note.service.js'
+import { awardLoyaltyPoints, reverseLoyaltyPointsForSale } from '../customers/loyalty.service.js'
 
 const ROLE_DISCOUNT_CAP: Readonly<Partial<Record<AuthRole, number>>> = {
   CAJERO: 10,
@@ -1898,6 +1899,17 @@ export async function createSale(payload: CreateSalePayload, request: FastifyReq
       include: saleInclude,
     })
 
+    if (balanceAmount <= 0.0001 && payload.clienteId) {
+      await awardLoyaltyPoints(tx, {
+        empresaId: authCtx.companyId,
+        sucursalId: targetBranchId,
+        clienteId: payload.clienteId,
+        ventaId: sale.id,
+        usuarioId: userId,
+        total: totalAmount,
+      })
+    }
+
     if (walletAmount > 0 && payload.clienteId && walletBalanceAfter !== null) {
       const walletPayment = walletPayments[0]
       await tx.saldoPrepagoMovimiento.create({
@@ -2516,6 +2528,12 @@ export async function cancelSale(
     if (claimed.count !== 1) {
       throw createHttpError(409, 'La venta ya fue anulada o cambiÃ³ durante la operaciÃ³n.')
     }
+
+    await reverseLoyaltyPointsForSale(tx, {
+      ventaId: sale.id,
+      usuarioId: userId,
+      referencia: `Reverso de puntos por anulación de venta ${sale.serie ?? ''}-${sale.numero ?? ''}`,
+    })
 
     // El saldo prepago no forma parte de la caja. Si se anula la venta,
     // devolverlo al cliente en el mismo libro y transacciÃ³n evita perder saldo

@@ -39,6 +39,7 @@ export type CustomerItem = {
   telefono: string | null
   direccion: string | null
   permitirCredito: boolean
+  participaFidelizacion: boolean
   limiteCredito: number
   saldoPendiente: number
   saldoPrepago: number
@@ -79,6 +80,7 @@ export type CreateCustomerPayload = {
   telefono?: string
   direccion?: string
   permitirCredito?: boolean
+  participaFidelizacion?: boolean
   limiteCredito?: number
   ubigeo?: string
   fechaNacimiento?: string
@@ -103,6 +105,22 @@ export type CustomerSalesResponse = {
 }
 
 export type CustomerAccountStatementResponse = {
+  loyalty: {
+    enrolled: boolean
+    enabled: boolean
+    pointsPerSole: number
+    redemptionPointsPerSole: number
+    balance: number
+    movements: Array<{
+      id: string
+      createdAt: string
+      type: 'GANADOS' | 'REVERSO' | 'CANJE' | 'AJUSTE'
+      points: number
+      branchId: string
+      branchName: string
+      reference: string | null
+    }>
+  }
   summary: {
     creditLimit: number
     outstandingAmount: number
@@ -156,6 +174,13 @@ export type CustomerAccountStatementResponse = {
     paymentMethodName: string | null
     paymentMethodCode: string | null
   }>
+}
+
+export type RedeemCustomerLoyaltyPointsResponse = {
+  customerId: string
+  pointsRedeemed: number
+  amount: number
+  newBalance: number
 }
 
 export type RegisterCustomerPaymentPayload = {

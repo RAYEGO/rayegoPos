@@ -1,8 +1,13 @@
-import { AfectacionIgv, Prisma } from '@prisma/client'
+import { AfectacionIgv, AmbitoConfiguracion, Prisma } from '@prisma/client'
 import { DeleteObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { FastifyRequest } from 'fastify'
 import { prisma } from '../../lib/prisma.js'
 import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
+import {
+  getLoyaltySettings,
+  LOYALTY_CONFIG_KEY,
+  type LoyaltySettings,
+} from '../customers/loyalty.service.js'
 
 function createHttpError(statusCode: number, message: string) {
   const error = new Error(message) as Error & { statusCode: number }
@@ -26,6 +31,69 @@ function decimalToNumber(value: Prisma.Decimal | number | null | undefined) {
 function toNullableTrimmed(value?: string | null) {
   const normalized = value?.trim()
   return normalized ? normalized : null
+}
+
+export async function getCompanyLoyaltySettings(request: FastifyRequest) {
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
+  const { companyId } = await requireBranchAuthContext(request)
+  return { settings: await getLoyaltySettings(companyId) }
+}
+
+export async function updateCompanyLoyaltySettings(
+  payload: LoyaltySettings,
+  request: FastifyRequest,
+) {
+  const auth = await requirePermission(request, 'configuracion.read')
+  assertAdmin(auth.roles)
+  const { companyId, userId } = await requireBranchAuthContext(request)
+
+  if (!Number.isFinite(payload.pointsPerSole) || payload.pointsPerSole <= 0 || payload.pointsPerSole > 1000) {
+    throw createHttpError(400, 'La equivalencia de puntos debe ser mayor que 0 y no superar 1000.')
+  }
+  if (!Number.isInteger(payload.redemptionPointsPerSole) || payload.redemptionPointsPerSole < 1 || payload.redemptionPointsPerSole > 100000) {
+    throw createHttpError(400, 'Los puntos necesarios para canjear saldo deben ser un entero entre 1 y 100000.')
+  }
+
+  const existing = await prisma.configuracion.findFirst({
+    where: {
+      empresaId: companyId,
+      sucursalId: null,
+      ambito: AmbitoConfiguracion.EMPRESA,
+      clave: LOYALTY_CONFIG_KEY,
+      deletedAt: null,
+    },
+    select: { id: true },
+  })
+  const settings = {
+    enabled: payload.enabled,
+    pointsPerSole: payload.pointsPerSole,
+    redemptionPointsPerSole: payload.redemptionPointsPerSole,
+  }
+  const data = {
+    valorJson: settings as Prisma.InputJsonValue,
+    updatedById: userId,
+    deletedAt: null,
+  }
+
+  if (existing) {
+    await prisma.configuracion.update({ where: { id: existing.id }, data })
+  } else {
+    await prisma.configuracion.create({
+      data: {
+        empresaId: companyId,
+        sucursalId: null,
+        ambito: AmbitoConfiguracion.EMPRESA,
+        clave: LOYALTY_CONFIG_KEY,
+        valorJson: settings as Prisma.InputJsonValue,
+        descripcion: 'Configuración del programa de puntos de fidelización.',
+        createdById: userId,
+        updatedById: userId,
+      },
+    })
+  }
+
+  return { settings: await getLoyaltySettings(companyId) }
 }
 
 export type CompanyProfile = {

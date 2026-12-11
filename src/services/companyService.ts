@@ -1,6 +1,7 @@
 import { apiRequest } from '@/services/apiClient'
 import type {
   CompanyProfile,
+  CompanyLoyaltySettings,
   CompanyPlanUsage,
   DeleteCompanyLogoResponse,
   UpdateCompanyProfilePayload,
@@ -9,6 +10,18 @@ import type {
 } from '@/types/company'
 
 export const companyService = {
+  getLoyaltySettings(accessToken: string) {
+    return apiRequest<{ settings: CompanyLoyaltySettings }>('/api/settings/company/loyalty', { accessToken })
+  },
+
+  updateLoyaltySettings(accessToken: string, settings: CompanyLoyaltySettings) {
+    return apiRequest<{ settings: CompanyLoyaltySettings }>('/api/settings/company/loyalty', {
+      method: 'PUT',
+      accessToken,
+      body: settings,
+    })
+  },
+
   getPlanUsage(accessToken: string) {
     return apiRequest<CompanyPlanUsage>('/api/settings/company/plan-usage', { accessToken })
   },

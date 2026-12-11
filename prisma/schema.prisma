@@ -80,6 +80,7 @@ model Empresa {
   planSuscripcionId    String?                @map("plan_suscripcion_id") @db.Uuid
   planSuscripcion      PlanSuscripcion?       @relation("PlanEmpresa", fields: [planSuscripcionId], references: [id], onDelete: SetNull)
   movimientosCreditoFirma XmlPeruCreditoMovimiento[]
+  movimientosPuntosFidelidad PuntosFidelidadMovimiento[]
   credencialXmlPeru      XmlPeruCredencial?
   fondos               Fondo[]
   operacionesFondo     OperacionFondo[]
@@ -189,6 +190,7 @@ model PlanSuscripcion {
 /// Sucursal operativa. Permite escalar de una botica única a una cadena.
 model Sucursal {
   movimientosCreditoFirma XmlPeruCreditoMovimiento[]
+  movimientosPuntosFidelidad PuntosFidelidadMovimiento[]
   fondo                Fondo?
   id                             String                          @id @default(uuid()) @db.Uuid
   empresaId                      String                          @map("empresa_id") @db.Uuid
@@ -353,6 +355,7 @@ model Usuario {
   cierresCaja                                 CierreCaja[]                    @relation("CierreCajaUsuario")
   clientesCreados                             Cliente[]                       @relation("ClienteCreatedBy")
   clientesActualizados                        Cliente[]                       @relation("ClienteUpdatedBy")
+  movimientosPuntosFidelidad                  PuntosFidelidadMovimiento[]
   compraPagosCreados                          CompraPago[]                    @relation("CompraPagoCreatedBy")
   compraPagosActualizados                     CompraPago[]                    @relation("CompraPagoUpdatedBy")
   compraRecepcionesCreadas                    CompraRecepcion[]               @relation("CompraRecepcionCreatedBy")
@@ -1398,6 +1401,8 @@ model Cliente {
   updatedBy       Usuario?                @relation("ClienteUpdatedBy", fields: [updatedById], references: [id])
   ventas          Venta[]
   movimientosSaldoPrepago SaldoPrepagoMovimiento[]
+  participaFidelizacion Boolean @default(false) @map("participa_fidelizacion")
+  movimientosPuntosFidelidad PuntosFidelidadMovimiento[]
   equipos         ClienteEquipo[]
   ordenesServicio OrdenServicio[]
 
@@ -1455,6 +1460,7 @@ model Venta {
   notasCredito          XmlPeruNotaCredito[]
   detalles             DetalleVenta[]
   pagos                VentaPago[]
+  movimientosPuntosFidelidad PuntosFidelidadMovimiento[]
   movimientosSaldoPrepago SaldoPrepagoMovimiento[]
   cambiosVenta         CambioVenta[]   @relation("CambioVentaOriginal")
   aperturaCaja         AperturaCaja?   @relation(fields: [aperturaCajaId], references: [id])
@@ -2131,6 +2137,29 @@ model Configuracion {
   @@map("configuracion")
 }
 
+model PuntosFidelidadMovimiento {
+  id         String                       @id @default(uuid()) @db.Uuid
+  empresaId  String                       @map("empresa_id") @db.Uuid
+  sucursalId String                       @map("sucursal_id") @db.Uuid
+  clienteId  String                       @map("cliente_id") @db.Uuid
+  ventaId    String?                      @map("venta_id") @db.Uuid
+  usuarioId  String                       @map("usuario_id") @db.Uuid
+  tipo       TipoMovimientoPuntosFidelidad
+  puntos     Int
+  referencia String?                      @db.VarChar(160)
+  createdAt  DateTime                     @default(now()) @map("created_at")
+  empresa    Empresa                      @relation(fields: [empresaId], references: [id])
+  sucursal   Sucursal                     @relation(fields: [sucursalId], references: [id])
+  cliente    Cliente                      @relation(fields: [clienteId], references: [id])
+  venta      Venta?                       @relation(fields: [ventaId], references: [id])
+  usuario    Usuario                      @relation(fields: [usuarioId], references: [id])
+
+  @@unique([ventaId, tipo])
+  @@index([clienteId, createdAt])
+  @@index([empresaId, sucursalId, createdAt])
+  @@map("puntos_fidelidad_movimientos")
+}
+
 model SerieDocumento {
   id              String          @id @default(uuid()) @db.Uuid
   empresaId       String          @map("empresa_id") @db.Uuid
@@ -2515,6 +2544,13 @@ enum TipoMovimientoSaldoPrepago {
   RECARGA
   CONSUMO
   DEVOLUCION
+  AJUSTE
+}
+
+enum TipoMovimientoPuntosFidelidad {
+  GANADOS
+  REVERSO
+  CANJE
   AJUSTE
 }
 

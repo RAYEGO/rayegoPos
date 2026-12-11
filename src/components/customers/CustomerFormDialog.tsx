@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { ChevronDown, Loader, Plus, X, Save, UserRound, Building2, IdCard, CreditCard, Search } from 'lucide-react'
+import { ChevronDown, Loader, Plus, X, Save, UserRound, Building2, IdCard, CreditCard, Search, Award } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
@@ -161,6 +161,7 @@ export function CustomerFormDialog({
         telefono: editingCustomer.telefono ?? '',
         direccion: editingCustomer.direccion ?? '',
         permitirCredito: editingCustomer.permitirCredito,
+        participaFidelizacion: editingCustomer.participaFidelizacion,
         limiteCredito: editingCustomer.limiteCredito,
         ubigeo: editingCustomer.ubigeo ?? '',
         fechaNacimiento: editingCustomer.fechaNacimiento
@@ -486,6 +487,32 @@ export function CustomerFormDialog({
                   </div>
                 </div>
               </details>
+
+              <Card className="p-4">
+                <div className="flex items-center gap-2 font-medium text-foreground">
+                  <Award className="h-4 w-4 text-amber-600" /> Fidelización del cliente
+                </div>
+                <div className="mt-3 flex items-center justify-between gap-4 rounded-lg border p-3">
+                  <div>
+                    <p className="text-sm font-medium text-foreground">Inscribir en el programa de puntos</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Los puntos se acumulan en ventas pagadas cuando el administrador activa el programa para la empresa.
+                    </p>
+                  </div>
+                  <Controller
+                    control={form.control}
+                    name="participaFidelizacion"
+                    render={({ field }) => (
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        disabled={disabled || isSubmitting}
+                        aria-label="Inscribir cliente en fidelización"
+                      />
+                    )}
+                  />
+                </div>
+              </Card>
 
               {mode === 'edit' ? (
                 <Card className="p-4">

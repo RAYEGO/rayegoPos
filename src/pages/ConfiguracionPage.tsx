@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useFieldArray, useForm } from 'react-hook-form'
 import { z } from 'zod'
 import {
+  Award,
   BadgeCheck,
   Building2,
   Download,
@@ -53,6 +54,7 @@ import type { TipoEquipo, TipoServicio } from '@/types/rayegotech'
 import { formatImplementationMessage, IMPLEMENTATION_MESSAGES } from '@/modules/implementation/messages'
 import { ConfiguracionPlataformaPage } from '@/pages/ConfiguracionPlataformaPage'
 import { CompanyPlanUsagePanel } from '@/components/settings/CompanyPlanUsagePanel'
+import { CompanyLoyaltySettingsPanel } from '@/components/settings/CompanyLoyaltySettingsPanel'
 import { useAuth } from '@/hooks/useAuth'
 import { useAuthorization } from '@/hooks/useAuthorization'
 import { useBusinessFeatures } from '@/hooks/useBusinessFeatures'
@@ -318,6 +320,9 @@ function ConfiguracionEmpresaPage() {
     'ADMIN_BOTICA',
     'ADMIN_SERVICIO_TECNICO',
   ])
+  const canManageCompanyLoyalty =
+    !isPlatformAdmin &&
+    authorization.hasAnyRole(['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'])
   const canEditBranchInformation = authorization.hasAnyRole([
     'ADMIN',
     'ADMIN_EMPRESA',
@@ -334,6 +339,7 @@ function ConfiguracionEmpresaPage() {
     | 'empresa'
     | 'plan'
     | 'sucursales'
+    | 'fidelizacion'
     | 'implementacion'
     | 'inventario'
     | 'herramientas'
@@ -864,6 +870,7 @@ function ConfiguracionEmpresaPage() {
       empresa: true,
       plan: canViewPlanUsage,
       sucursales: true,
+      fidelizacion: canManageCompanyLoyalty,
       implementacion: !isPlatformAdmin,
       inventario: !isPlatformAdmin,
       herramientas: canUseImplementationTools,
@@ -872,7 +879,7 @@ function ConfiguracionEmpresaPage() {
       'rt-general': hasRTGeneralTab,
     }
     setActiveTab((prev) => (tabAllowed[prev] ? prev : 'empresa'))
-  }, [canUseImplementationTools, hasEquiposTypesTab, hasServiceTypesTab, hasRTGeneralTab, isPlatformAdmin])
+  }, [canEditCompany, canManageCompanyLoyalty, canUseImplementationTools, hasEquiposTypesTab, hasServiceTypesTab, hasRTGeneralTab, isPlatformAdmin])
 
   async function handlePurgeTestData() {
     if (!accessToken || !canUseImplementationTools) return
@@ -2061,6 +2068,11 @@ function ConfiguracionEmpresaPage() {
           <TabsTrigger value="sucursales" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
             <GitBranch className="h-4 w-4" />Sucursales
           </TabsTrigger>
+          {canManageCompanyLoyalty ? (
+            <TabsTrigger value="fidelizacion" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
+              <Award className="h-4 w-4" />Fidelización
+            </TabsTrigger>
+          ) : null}
           {!isPlatformAdmin ? <TabsTrigger value="implementacion" className="min-h-11 shrink-0 gap-2 rounded-lg px-4">
             <Upload className="h-4 w-4" />Implementación
           </TabsTrigger> : null}
@@ -2350,6 +2362,12 @@ function ConfiguracionEmpresaPage() {
         </TabsContent>
 
         {canViewPlanUsage ? <TabsContent value="plan" className="space-y-4 pt-4"><CompanyPlanUsagePanel /></TabsContent> : null}
+
+        {canManageCompanyLoyalty ? (
+          <TabsContent value="fidelizacion" className="space-y-4 pt-4">
+            <CompanyLoyaltySettingsPanel />
+          </TabsContent>
+        ) : null}
 
         <TabsContent value="sucursales" className="space-y-4 pt-4">
           <div className="flex flex-col gap-3 rounded-2xl border bg-card p-4 shadow-softSm sm:flex-row sm:items-start sm:justify-between">

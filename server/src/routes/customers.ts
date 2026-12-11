@@ -8,6 +8,7 @@ import {
   getCustomerSales,
   getCustomersDashboard,
   lookupDocumentByNumber,
+  redeemCustomerLoyaltyPoints,
   registerCustomerPayment,
   rechargeCustomerWallet,
   updateCustomer,
@@ -46,6 +47,7 @@ const createCustomerSchema = z.object({
   telefono: z.string().max(30).optional(),
   direccion: z.string().max(255).optional(),
   permitirCredito: z.boolean().optional(),
+  participaFidelizacion: z.boolean().optional(),
   limiteCredito: z.number().min(0).optional(),
   ubigeo: z.string().max(6).optional(),
   fechaNacimiento: z.string().max(30).optional(),
@@ -70,6 +72,10 @@ const rechargeCustomerWalletSchema = z.object({
   formaPagoId: z.string().uuid('Selecciona un medio de pago.'),
   referenciaExterna: z.string().max(120).trim().optional().nullable(),
   observaciones: z.string().max(255).trim().optional().nullable(),
+})
+
+const redeemCustomerLoyaltyPointsSchema = z.object({
+  points: z.number().int().positive().max(1_000_000),
 })
 
 export default async function customersRoutes(app: FastifyInstance) {
@@ -119,5 +125,11 @@ export default async function customersRoutes(app: FastifyInstance) {
     const params = z.object({ id: z.string().uuid() }).parse(request.params)
     const body = rechargeCustomerWalletSchema.parse(request.body)
     return rechargeCustomerWallet(params.id, body, request)
+  })
+
+  app.post('/:id/loyalty/redemptions', async (request) => {
+    const params = z.object({ id: z.string().uuid() }).parse(request.params)
+    const body = redeemCustomerLoyaltyPointsSchema.parse(request.body)
+    return redeemCustomerLoyaltyPoints(params.id, body.points, request)
   })
 }

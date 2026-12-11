@@ -10,6 +10,7 @@ import type {
   RegisterCustomerPaymentResponse,
   RechargeCustomerWalletPayload,
   RechargeCustomerWalletResponse,
+  RedeemCustomerLoyaltyPointsResponse,
   UpdateCustomerPayload,
 } from '@/types/customers'
 
@@ -112,6 +113,13 @@ export const customersService = {
     return apiRequest<RechargeCustomerWalletResponse>(
       `/api/customers/${customerId}/wallet/topups`,
       { method: 'POST', accessToken, body: payload },
+    )
+  },
+
+  redeemLoyaltyPoints(accessToken: string, customerId: string, points: number) {
+    return apiRequest<RedeemCustomerLoyaltyPointsResponse>(
+      `/api/customers/${customerId}/loyalty/redemptions`,
+      { method: 'POST', accessToken, body: { points } },
     )
   },
 }
