@@ -6,6 +6,7 @@ import {
   Building2,
   CreditCard,
   Check,
+  GraduationCap,
   MessageCircle,
   Monitor,
   PackageCheck,
@@ -64,6 +65,13 @@ type PublicSubscriptionPlan = {
 }
 
 const planCurrency = new Intl.NumberFormat('es-PE', { style: 'currency', currency: 'PEN' })
+const productSetupPrices = [
+  { range: 'Hasta 100 productos', price: 49 },
+  { range: '101–300 productos', price: 89 },
+  { range: '301–600 productos', price: 149 },
+  { range: '601–1,000 productos', price: 229 },
+] as const
+const remoteTrainingPrice = 60
 
 export function LandingPage() {
   const [supportWhatsApp, setSupportWhatsApp] = useState('')
@@ -99,6 +107,13 @@ export function LandingPage() {
   const planWhatsAppUrl = (planName: string) => supportWhatsApp
     ? `https://wa.me/${supportWhatsApp}?text=${encodeURIComponent(`Hola, quisiera información sobre el plan ${planName} de Rayego POS.`)}`
     : undefined
+  const demoWhatsAppUrl = supportWhatsApp
+    ? `https://wa.me/${supportWhatsApp}?text=${encodeURIComponent('Hola, quisiera solicitar una demostración de Rayego POS para mi negocio.')}`
+    : undefined
+  const startingMonthlyPrice = plans?.length
+    ? Math.min(...plans.map((plan) => plan.precioMensual))
+    : null
+  const displayPlans = [...(plans ?? [])].sort((a, b) => a.precioMensual - b.precioMensual)
 
   return (
     <div className="space-y-14 sm:space-y-16 lg:space-y-20">
@@ -168,19 +183,23 @@ export function LandingPage() {
                 <div className="aspect-[16/11] overflow-hidden rounded-2xl bg-background/80">
                   <HeroIllustration className="h-full w-full" />
                 </div>
-                <div className="mt-3 grid gap-2 sm:mt-4 sm:grid-cols-3 sm:gap-3">
-                  <Card className="border-border/50 bg-card/80 p-3 shadow-sm">
-                    <div className="text-xs font-medium text-foreground">Ventas</div>
-                    <div className="text-xs text-muted-foreground">cobros organizados</div>
-                  </Card>
-                  <Card className="border-border/50 bg-card/80 p-3 shadow-sm">
-                    <div className="text-xs font-medium text-foreground">Productos</div>
-                    <div className="text-xs text-muted-foreground">precios y existencias</div>
-                  </Card>
-                  <Card className="border-border/50 bg-card/80 p-3 shadow-sm">
-                    <div className="text-xs font-medium text-foreground">Sucursales</div>
-                    <div className="text-xs text-muted-foreground">operación organizada</div>
-                  </Card>
+                <div className="mt-3 flex flex-col gap-4 rounded-2xl border border-emerald-500/30 bg-[linear-gradient(115deg,hsl(var(--card)),hsl(var(--primary)/0.11))] p-4 shadow-sm sm:mt-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+                  <div className="min-w-0">
+                    <div className="mb-1 inline-flex items-center gap-1.5 rounded-full bg-emerald-600/10 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-emerald-500" />Precio de entrada
+                    </div>
+                    <p className="text-lg font-bold leading-tight text-foreground">
+                      {startingMonthlyPrice === null ? 'Planes para cada operación' : <>Empieza con {planCurrency.format(startingMonthlyPrice)} <span className="text-sm font-medium text-muted-foreground">/ mes</span></>}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">Conoce el sistema en una demostración guiada.</p>
+                  </div>
+                  {demoWhatsAppUrl ? (
+                    <Button asChild className="shrink-0 border border-emerald-700 bg-emerald-700 text-white shadow-md shadow-emerald-900/10 hover:bg-emerald-800">
+                      <a href={demoWhatsAppUrl} target="_blank" rel="noreferrer"><MessageCircle aria-hidden className="h-4 w-4" />Solicitar demo</a>
+                    </Button>
+                  ) : (
+                    <Button asChild variant="outline" className="shrink-0"><a href="#planes">Ver planes</a></Button>
+                  )}
                 </div>
               </div>
             </div>
@@ -228,28 +247,37 @@ export function LandingPage() {
         ) : plansUnavailable ? (
           <Card className="p-6 text-sm text-muted-foreground">No pudimos cargar los planes en este momento. Inténtalo de nuevo más tarde o contacta a soporte.</Card>
         ) : plans?.length ? (
-          <div className="grid items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {plans.map((plan, index) => {
+          <div className="grid items-stretch gap-5 md:grid-cols-2 xl:grid-cols-3">
+            {displayPlans.map((plan, index) => {
               const whatsappUrl = planWhatsAppUrl(plan.nombre)
+              const featuredIndex = displayPlans.length >= 3 ? Math.floor(displayPlans.length / 2) : -1
+              const featured = index === featuredIndex
               return (
                 <Reveal key={`${plan.nombre}-${index}`} delayMs={50 + index * 45}>
-                  <Card className="flex h-full flex-col rounded-2xl border-border/60 bg-card/75 p-5 shadow-none transition-all duration-200 hover:-translate-y-1 hover:border-primary/25 hover:bg-card hover:shadow-soft sm:p-6">
-                    <div className="space-y-2">
-                      <h3 className="text-xl font-semibold text-foreground">{plan.nombre}</h3>
-                      {plan.descripcion ? <p className="min-h-10 text-sm text-muted-foreground">{plan.descripcion}</p> : null}
+                  <Card className={`relative flex h-full flex-col overflow-hidden rounded-2xl bg-card p-5 shadow-sm transition-all duration-200 hover:-translate-y-1 hover:shadow-lg sm:p-6 ${featured ? 'border-2 border-emerald-500 shadow-emerald-900/10 dark:shadow-emerald-950/30' : 'border-border/70'}`}>
+                    {featured ? <div className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-emerald-500 via-teal-400 to-sky-500" /> : null}
+                    <div className="flex items-start justify-between gap-3 pt-1">
+                      <div className="space-y-2">
+                        <h3 className="text-xl font-semibold text-foreground">{plan.nombre}</h3>
+                      </div>
+                      {featured ? <span className="inline-flex shrink-0 items-center rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">Recomendado</span> : null}
                     </div>
-                    <p className="mt-5 flex items-baseline gap-1 text-3xl font-bold text-foreground">
-                      {planCurrency.format(plan.precioMensual)}
-                      <span className="text-sm font-normal text-muted-foreground">/ mes</span>
-                    </p>
-                    <ul className="my-6 flex-1 space-y-3 text-sm text-muted-foreground">
+                    {plan.descripcion ? <p className="mt-2 min-h-10 text-sm text-muted-foreground">{plan.descripcion}</p> : null}
+                    <div className={`mt-5 rounded-2xl p-4 ${featured ? 'bg-gradient-to-br from-emerald-50 to-sky-50 dark:from-emerald-950/50 dark:to-sky-950/40' : 'bg-muted/60'}`}>
+                      <p className="flex items-baseline gap-1 text-3xl font-bold text-foreground">
+                        {planCurrency.format(plan.precioMensual)}
+                        <span className="text-sm font-normal text-muted-foreground">/ mes</span>
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">Precio mensual del plan</p>
+                    </div>
+                    <ul className="my-5 flex-1 space-y-3 text-sm text-foreground">
                       <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />Hasta {plan.maxSucursales} {plan.maxSucursales === 1 ? 'sucursal' : 'sucursales'}</li>
                       <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />Hasta {plan.maxUsuarios} {plan.maxUsuarios === 1 ? 'usuario' : 'usuarios'}</li>
                       <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />Hasta {plan.maxCajas} {plan.maxCajas === 1 ? 'caja' : 'cajas'}</li>
-                      {plan.precioSucursalAdicional > 0 ? <li className="border-t pt-3">Sucursal adicional: {planCurrency.format(plan.precioSucursalAdicional)} / mes</li> : null}
+                      {plan.precioSucursalAdicional > 0 ? <li className="border-t border-border pt-3 text-muted-foreground">Sucursal adicional: {planCurrency.format(plan.precioSucursalAdicional)} / mes</li> : null}
                     </ul>
                     {whatsappUrl ? (
-                      <Button asChild className="w-full border border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800">
+                      <Button asChild className={`w-full border text-white ${featured ? 'border-emerald-700 bg-emerald-700 shadow-md shadow-emerald-900/15 hover:bg-emerald-800' : 'border-primary bg-primary hover:bg-primary/90'}`}>
                         <a href={whatsappUrl} target="_blank" rel="noreferrer"><MessageCircle aria-hidden className="h-4 w-4" />Consultar este plan</a>
                       </Button>
                     ) : null}
@@ -262,6 +290,53 @@ export function LandingPage() {
           <Card className="p-6 text-sm text-muted-foreground">Los planes estarán disponibles próximamente. Consulta a soporte para conocer las opciones.</Card>
         )}
         <p className="text-xs text-muted-foreground">Los límites y precios mostrados corresponden a los planes activos publicados. La asignación final se confirma con Rayego POS.</p>
+      </section>
+
+      <section id="implementacion" className="scroll-mt-24">
+        <Reveal>
+          <Card className="overflow-hidden rounded-3xl border-emerald-500/30 bg-gradient-to-br from-card via-card to-emerald-500/[0.08] p-6 shadow-softSm sm:p-8 lg:p-10">
+            <div className="grid gap-8 lg:grid-cols-[1.1fr_0.9fr] lg:items-center">
+              <div className="space-y-4">
+                <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                  <PackageCheck aria-hidden className="h-4 w-4" /> Puesta en marcha a tu medida
+                </div>
+                <h2 className="text-h2">Te ayudamos a empezar con tus productos y tu equipo</h2>
+                <p className="text-body text-muted-foreground">La puesta en marcha es opcional y se cobra una sola vez, aparte del plan mensual. Incluye la carga de productos, presentaciones e inventario inicial con cantidades, lotes y vencimientos usando nuestra plantilla completa. El primer pago suma el plan y los servicios elegidos; desde el segundo mes pagas solo el plan.</p>
+                <ul className="space-y-2 text-sm text-muted-foreground">
+                  <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />Precios según cantidad de productos, no por cada lote.</li>
+                  <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />La plantilla debe incluir cantidades, lotes y vencimientos correctos.</li>
+                  <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />Limpieza de datos o carga manual se cotizan antes de iniciar.</li>
+                  <li className="flex items-start gap-2"><Check aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />Capacitación presencial: movilidad y viáticos se cotizan aparte.</li>
+                </ul>
+                {demoWhatsAppUrl ? (
+                  <Button asChild size="lg" className="border border-emerald-700 bg-emerald-700 text-white shadow-md hover:bg-emerald-800">
+                    <a href={demoWhatsAppUrl} target="_blank" rel="noreferrer"><MessageCircle aria-hidden className="h-4 w-4" />Solicitar demo y orientación</a>
+                  </Button>
+                ) : <p className="text-sm text-muted-foreground">Contacta a soporte para coordinar una demostración.</p>}
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                {productSetupPrices.map(({ range, price }, index) => (
+                  <div key={range} className={`rounded-2xl border p-4 ${index === 3 ? 'border-emerald-500/40 bg-emerald-500/[0.08]' : 'border-border bg-background/70'}`}>
+                    <p className="text-sm font-semibold text-foreground">{range}</p>
+                    <p className="mt-2 text-2xl font-bold text-foreground">{planCurrency.format(price)} <span className="text-xs font-medium text-muted-foreground">único</span></p>
+                    <p className="mt-1 text-xs text-muted-foreground">Productos e inventario inicial</p>
+                  </div>
+                ))}
+                <div className="rounded-2xl border border-sky-500/30 bg-sky-500/[0.07] p-4 sm:col-span-2">
+                  <div className="flex items-start gap-3">
+                    <div className="rounded-xl bg-sky-500/15 p-2 text-sky-700 dark:text-sky-300"><GraduationCap aria-hidden className="h-5 w-5" /></div>
+                    <div>
+                      <p className="text-sm font-semibold text-foreground">Capacitación remota</p>
+                      <p className="mt-1 text-2xl font-bold text-foreground">{planCurrency.format(remoteTrainingPrice)} <span className="text-xs font-medium text-muted-foreground">por hora</span></p>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground sm:col-span-2">Más de 1,000 productos o archivos que requieran revisión: cotización previa. La carga se realiza con los datos y lotes proporcionados en la plantilla; los precios son únicos y no se suman a la mensualidad desde el segundo mes.</p>
+              </div>
+            </div>
+          </Card>
+        </Reveal>
       </section>
 
       <section className="space-y-8">
