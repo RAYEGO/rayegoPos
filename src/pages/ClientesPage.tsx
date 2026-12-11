@@ -2,7 +2,7 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { z } from 'zod'
-import { X } from 'lucide-react'
+import { Eye, X } from 'lucide-react'
 import {
   CreditCard,
   MoreVertical,
@@ -82,6 +82,7 @@ import type {
 import { toast } from 'sonner'
 import { PaymentMethodButtons } from '@/components/ui/payment-method-buttons'
 import { CustomerFormDialog } from '@/components/customers/CustomerFormDialog'
+import { SaleDetailsDialog } from '@/components/sales/SaleDetailsDialog'
 
 const customerPaymentSchema = z
   .object({
@@ -320,6 +321,7 @@ export function ClientesPage() {
   const [customerSales, setCustomerSales] = useState<CustomerSalesResponse['sales']>([])
   const [customerSalesLoading, setCustomerSalesLoading] = useState(false)
   const [customerSalesError, setCustomerSalesError] = useState<string | null>(null)
+  const [historySale, setHistorySale] = useState<CustomerSalesResponse['sales'][number] | null>(null)
 
   const [accountStatement, setAccountStatement] =
     useState<CustomerAccountStatementResponse | null>(null)
@@ -1351,11 +1353,15 @@ export function ClientesPage() {
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-2">
-                            <Button type="button" variant="outline" size="sm" disabled>
-                              Ver
-                            </Button>
-                            <Button type="button" variant="outline" size="sm" disabled>
-                              PDF
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="gap-2"
+                              onClick={() => setHistorySale(sale)}
+                            >
+                              <Eye className="h-4 w-4" />
+                              Ver compra
                             </Button>
                           </div>
                         </TableCell>
@@ -2126,6 +2132,8 @@ export function ClientesPage() {
         }}
       >
         <DialogContent
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => event.preventDefault()}
           className={
             'flex flex-col gap-0 overflow-hidden !p-0 sm:max-w-[560px] max-h-[calc(100vh-40px)]'
           }
@@ -2389,7 +2397,7 @@ export function ClientesPage() {
         setIsWalletDialogOpen(open)
         if (!open) walletForm.reset({ monto: 0, formaPagoId: '', referenciaExterna: null, observaciones: null })
       }}>
-        <DialogContent className="flex max-h-[calc(100vh-40px)] flex-col gap-0 overflow-hidden !p-0 sm:max-w-[540px]">
+        <DialogContent className="flex max-h-[calc(100vh-40px)] flex-col gap-0 overflow-hidden !p-0 sm:max-w-[540px]" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader className="flex-shrink-0 border-b bg-popover px-6 py-4">
             <DialogTitle>Recargar saldo a favor</DialogTitle>
             <DialogDescription>El importe se suma al saldo prepago del cliente y se registra como ingreso en tu turno activo.</DialogDescription>
@@ -2441,6 +2449,13 @@ export function ClientesPage() {
         tiposDocumento={dashboard.options.tiposDocumento}
         tiposPersona={dashboard.options.tiposPersona}
         refreshDashboardCallback={loadDashboard}
+      />
+
+      <SaleDetailsDialog
+        open={Boolean(historySale)}
+        onOpenChange={(open) => { if (!open) setHistorySale(null) }}
+        accessToken={accessToken}
+        sale={historySale ? { id: historySale.id, code: historySale.document } : null}
       />
 
       <Dialog

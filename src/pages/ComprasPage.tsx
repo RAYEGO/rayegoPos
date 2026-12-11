@@ -332,22 +332,36 @@ function ReceiptDatePicker({
           <div className="mb-2 flex items-center justify-between">
             <button type="button" className="rounded-md border border-border p-1.5 hover:bg-accent" aria-label="Mes anterior" onClick={() => setVisibleMonth(new Date(year, month - 1, 1))}><ChevronLeft className="h-4 w-4" /></button>
             <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5">
-              <select
-                aria-label="Mes"
-                value={month}
-                onChange={(event) => setVisibleMonth(new Date(year, Number(event.target.value), 1))}
-                className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-1.5 text-sm font-semibold capitalize text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              <Select
+                value={String(month)}
+                onValueChange={(nextMonth) => setVisibleMonth(new Date(year, Number(nextMonth), 1))}
               >
-                {monthOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select>
-              <select
-                aria-label="Año"
-                value={year}
-                onChange={(event) => setVisibleMonth(new Date(Number(event.target.value), month, 1))}
-                className="h-9 w-[76px] rounded-md border border-input bg-background px-1.5 text-sm font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                <SelectTrigger aria-label="Mes" className="h-9 min-w-0 flex-1 px-1.5 text-sm font-semibold capitalize">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="z-[140] max-h-72 min-w-[140px]">
+                  {monthOptions.map((option) => (
+                    <SelectItem key={option.value} value={String(option.value)} className="capitalize">
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={String(year)}
+                onValueChange={(nextYear) => setVisibleMonth(new Date(Number(nextYear), month, 1))}
               >
-                {selectableYears.map((optionYear) => <option key={optionYear} value={optionYear}>{optionYear}</option>)}
-              </select>
+                <SelectTrigger aria-label="Año" className="h-9 w-[88px] px-1.5 text-sm font-semibold">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="z-[140] max-h-72 min-w-[88px]">
+                  {selectableYears.map((optionYear) => (
+                    <SelectItem key={optionYear} value={String(optionYear)}>
+                      {optionYear}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             <button type="button" className="rounded-md border border-border p-1.5 hover:bg-accent" aria-label="Mes siguiente" onClick={() => setVisibleMonth(new Date(year, month + 1, 1))}><ChevronRight className="h-4 w-4" /></button>
           </div>
@@ -2349,7 +2363,7 @@ export function ComprasPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form className="flex h-full flex-col" onSubmit={form.handleSubmit(handleCreateOrder)}>
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">
@@ -3184,7 +3198,7 @@ export function ComprasPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form className="flex h-full flex-col" onSubmit={receiveForm.handleSubmit(handleReceiveItem)}>
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">
@@ -3371,7 +3385,7 @@ export function ComprasPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <div className="flex h-full flex-col">
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">
@@ -3869,7 +3883,7 @@ export function ComprasPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form className="flex h-full flex-col" onSubmit={returnForm.handleSubmit(handleReturnItem)}>
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">
@@ -4009,7 +4023,7 @@ export function ComprasPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form className="flex h-full flex-col" onSubmit={paymentForm.handleSubmit(handleRegisterPayment)}>
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">

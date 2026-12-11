@@ -2453,7 +2453,7 @@ export function ProductosPage() {
             }
           }}
         >
-          <SidePanelContent className="p-0">
+          <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
             <form className="flex h-full min-h-0 flex-col" onSubmit={form.handleSubmit(handleCreateProduct, handleCreateProductInvalid)}>
               <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
                 <div className="space-y-1">

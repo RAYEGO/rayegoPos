@@ -2444,7 +2444,7 @@ export function VentasPage() {
       </Tabs>
 
       <SidePanel open={isCartPanelOpen} onOpenChange={setIsCartPanelOpen}>
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form
             className="flex h-full flex-col"
             onSubmit={cartStep === 'products'

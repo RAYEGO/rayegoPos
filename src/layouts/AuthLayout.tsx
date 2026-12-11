@@ -46,7 +46,7 @@ export function AuthLayout() {
 
           <div className="relative z-10 max-w-xl space-y-5">
             <p className="text-xs font-medium uppercase tracking-[0.18em] text-emerald-200">Gestión comercial</p>
-            <h1 className="text-4xl font-semibold leading-tight tracking-tight xl:text-5xl">Todo tu negocio,<br />en un solo lugar.</h1>
+            <h1 className="text-4xl font-semibold leading-tight tracking-tight text-white xl:text-5xl">Todo tu negocio,<br />en un solo lugar.</h1>
             <p className="max-w-lg text-base leading-7 text-slate-200/90">Vende, organiza tus productos y revisa la operación diaria desde una sola plataforma.</p>
           </div>
 
