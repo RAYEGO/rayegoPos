@@ -31,6 +31,12 @@ export type CompanyPlanUsage = {
   supportWhatsApp: string
 }
 
+export type CompanyLoyaltySettings = {
+  enabled: boolean
+  pointsPerSole: number
+  redemptionPointsPerSole: number
+}
+
 export type UpdateCompanyProfilePayload = {
   logoUrl?: string | null
   razonSocial: string

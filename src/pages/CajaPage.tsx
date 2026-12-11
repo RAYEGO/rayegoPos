@@ -3642,7 +3642,7 @@ export function CajaPage() {
 
       {/* Open Cash Drawer Dialog */}
       <Dialog open={openDrawerDialogOpen} onOpenChange={setOpenDrawerDialogOpen}>
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent className="sm:max-w-[425px]" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader>
             <DialogTitle>Registrar fondo (Apertura de caja)</DialogTitle>
             <DialogDescription>
@@ -3760,7 +3760,7 @@ export function CajaPage() {
       </Dialog>
 
       <Dialog open={closeConfirmDialogOpen} onOpenChange={setCloseConfirmDialogOpen}>
-        <DialogContent className="sm:max-w-xl">
+        <DialogContent className="sm:max-w-xl" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader>
             <DialogTitle>Cerrar caja (definitivo)</DialogTitle>
             <DialogDescription>
@@ -3964,7 +3964,7 @@ export function CajaPage() {
       </Dialog>
 
       <Dialog open={startTurnDialogOpen} onOpenChange={setStartTurnDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader>
             <DialogTitle>Iniciar turno de cajero</DialogTitle>
             <DialogDescription>
@@ -4151,7 +4151,7 @@ export function CajaPage() {
       </Dialog>
 
       <Dialog open={finalizeTurnDialogOpen} onOpenChange={setFinalizeTurnDialogOpen}>
-        <DialogContent className="overflow-hidden sm:max-w-md">
+        <DialogContent className="overflow-hidden sm:max-w-md" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader className="shrink-0">
             <DialogTitle>
               {finalizeTurnExcepcional ? 'Finalizar turno (excepcional)' : 'Finalizar turno de cajero'}
@@ -4371,7 +4371,7 @@ export function CajaPage() {
       </Dialog>
 
       <Dialog open={validateTurnDialogOpen} onOpenChange={setValidateTurnDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader>
             <DialogTitle>Validar turno de cajero</DialogTitle>
             <DialogDescription>
@@ -4519,7 +4519,7 @@ export function CajaPage() {
       </Dialog>
 
       <Dialog open={cashCountDialogOpen} onOpenChange={setCashCountDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <DialogHeader>
             <DialogTitle>Arqueo de efectivo</DialogTitle>
             <DialogDescription>
@@ -4642,7 +4642,7 @@ export function CajaPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form
             onSubmit={createMovementForm.handleSubmit(handleCreateMovement)}
             className="flex h-full flex-col"

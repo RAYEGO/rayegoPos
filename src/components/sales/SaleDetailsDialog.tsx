@@ -4,10 +4,13 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { salesService } from '@/services/salesService'
-import type { SaleReceiptResponse, SalesDashboardResponse } from '@/types/sales'
+import type { SaleReceiptResponse } from '@/types/sales'
 import { ApiError, ApiNetworkError } from '@/services/apiClient'
 
-type SaleRow = SalesDashboardResponse['recentSales'][number]
+type SaleRow = {
+  id: string
+  code?: string | null
+}
 
 type SaleDetailsDialogProps = {
   open: boolean

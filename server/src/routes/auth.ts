@@ -11,6 +11,7 @@ import {
   updateMyAccount,
 } from '../modules/auth/auth.service.js'
 import { getPublicSupportWhatsApp } from '../modules/admin-pos/platform-settings.service.js'
+import { listPublishedSubscriptionPlans } from '../modules/admin-pos/subscription-plans.service.js'
 
 const loginSchema = z.object({
   email: z.string().min(1),
@@ -42,6 +43,7 @@ const updateMyAccountSchema = z.object({
 
 export async function authRoutes(app: FastifyInstance) {
   app.get('/support-contact', async () => getPublicSupportWhatsApp())
+  app.get('/subscription-plans', async () => listPublishedSubscriptionPlans())
 
   app.post('/login', async (request, reply) => {
     const body = loginSchema.parse(request.body)

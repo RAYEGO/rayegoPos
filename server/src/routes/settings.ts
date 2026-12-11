@@ -10,8 +10,10 @@ import {
 import {
   deleteCompanyLogo,
   getCompanyProfile,
+  getCompanyLoyaltySettings,
   getCompanyPlanUsage,
   updateCompanyProfile,
+  updateCompanyLoyaltySettings,
   uploadCompanyLogo,
 } from '../modules/settings/company.service.js'
 
@@ -32,6 +34,12 @@ const uploadCompanyLogoSchema = z.object({
   fileName: z.string().min(1).max(120),
   mimeType: z.string().min(3).max(100),
   base64: z.string().min(1),
+})
+
+const updateCompanyLoyaltySettingsSchema = z.object({
+  enabled: z.boolean(),
+  pointsPerSole: z.number().min(0.01).max(1000),
+  redemptionPointsPerSole: z.number().int().min(1).max(100000),
 })
 
 const createBranchSchema = z.object({
@@ -72,6 +80,12 @@ const updateBranchSchema = createBranchSchema
 export async function settingsRoutes(app: FastifyInstance) {
   app.get('/company', async (request) => getCompanyProfile(request))
   app.get('/company/plan-usage', async (request) => getCompanyPlanUsage(request))
+  app.get('/company/loyalty', async (request) => getCompanyLoyaltySettings(request))
+
+  app.put('/company/loyalty', async (request) => {
+    const body = updateCompanyLoyaltySettingsSchema.parse(request.body)
+    return updateCompanyLoyaltySettings(body, request)
+  })
 
   app.put('/company', async (request) => {
     const body = updateCompanyProfileSchema.parse(request.body)

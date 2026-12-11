@@ -55,7 +55,7 @@ export function PublicLayout() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1400px] px-4 py-10 sm:px-6">
+      <main className="mx-auto w-full max-w-[1400px] px-4 pb-10 pt-2 sm:px-6 sm:pt-3">
         <Outlet />
       </main>
 

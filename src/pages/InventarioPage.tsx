@@ -1191,7 +1191,7 @@ export function InventarioPage() {
           }
         }}
       >
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           <form className="flex h-full min-h-0 flex-col" onSubmit={adjustForm.handleSubmit(handleAdjustLot)}>
             <div className="flex items-start justify-between gap-4 border-b bg-popover px-6 py-4">
               <div className="space-y-1">
@@ -1460,7 +1460,7 @@ export function InventarioPage() {
       </SidePanel>
 
       <SidePanel open={Boolean(expiredLotDialog)} onOpenChange={(open) => { if (!open) setExpiredLotDialog(null) }}>
-        <SidePanelContent className="p-0">
+        <SidePanelContent className="p-0" onPointerDownOutside={(event) => event.preventDefault()} onEscapeKeyDown={(event) => event.preventDefault()}>
           {expiredLotDialog ? <div className="flex h-full min-h-0 flex-col">
             <div className="flex items-start justify-between border-b bg-popover px-6 py-4">
               <div><p className="font-semibold">Gestión de lote vencido</p><p className="text-sm text-muted-foreground">{expiredLotDialog.productName} · Lote {expiredLotDialog.lotCode}</p></div>

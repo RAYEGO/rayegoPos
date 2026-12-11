@@ -7,6 +7,7 @@ import {
   Prisma,
   TipoDocumentoIdentidad,
   TipoMovimientoCaja,
+  TipoMovimientoPuntosFidelidad,
   TipoMovimientoSaldoPrepago,
   TipoPersona,
 } from '@prisma/client'
@@ -16,6 +17,7 @@ import { requireBranchAuthContext, requirePermission } from '../../lib/auth.js'
 import { classifyPaymentMethod } from '../../shared/payment-catalog.js'
 import { resolveTurnoCajaIdForMovement } from '../cashier/turnos.service.js'
 import { getSupplierDocumentError, isSupplierDocumentAllowed } from '../../shared/supplierIdentity.js'
+import { awardLoyaltyPoints, getLoyaltySettings } from './loyalty.service.js'
 
 type CustomersFilters = {
   search?: string
@@ -33,6 +35,7 @@ type CreateCustomerPayload = {
   telefono?: string
   direccion?: string
   permitirCredito?: boolean
+  participaFidelizacion?: boolean
   limiteCredito?: number
   ubigeo?: string
   fechaNacimiento?: string
@@ -168,6 +171,7 @@ function mapCustomer(customer: CustomerWithRelations) {
     telefono: customer.telefono,
     direccion: customer.direccion,
     permitirCredito: customer.permitirCredito,
+    participaFidelizacion: customer.participaFidelizacion,
     limiteCredito: decimalToNumber(customer.limiteCredito),
     saldoPendiente: decimalToNumber(customer.saldoPendiente),
     saldoPrepago: decimalToNumber(customer.saldoPrepago),
@@ -306,6 +310,7 @@ export async function createCustomer(payload: CreateCustomerPayload, request: Fa
   }
 
   const permitirCredito = payload.permitirCredito ?? false
+  const participaFidelizacion = payload.participaFidelizacion ?? false
   const limiteCredito = permitirCredito ? Number(rawCreditLimit.toFixed(2)) : 0
 
   const customer = await prisma.cliente.create({
@@ -319,6 +324,7 @@ export async function createCustomer(payload: CreateCustomerPayload, request: Fa
       telefono: toOptionalString(payload.telefono),
       direccion: toOptionalString(payload.direccion),
       permitirCredito,
+      participaFidelizacion,
       limiteCredito: toDecimal(limiteCredito, 2),
       ubigeo: toOptionalString(payload.ubigeo),
       fechaNacimiento: parseOptionalDate(payload.fechaNacimiento) ?? null,
@@ -404,6 +410,9 @@ export async function updateCustomer(
     ...(payload.email !== undefined ? { email: toOptionalString(payload.email) } : {}),
     ...(payload.telefono !== undefined ? { telefono: toOptionalString(payload.telefono) } : {}),
     ...(payload.direccion !== undefined ? { direccion: toOptionalString(payload.direccion) } : {}),
+    ...(payload.participaFidelizacion !== undefined
+      ? { participaFidelizacion: payload.participaFidelizacion }
+      : {}),
     ...(shouldUpdateCredit
       ? {
           permitirCredito: nextPermitirCredito,
@@ -519,7 +528,7 @@ export async function getCustomerSales(customerId: string, request: FastifyReque
 }
 
 export async function getCustomerAccountStatement(customerId: string, request: FastifyRequest) {
-  const { companyId } = await requireBranchAuthContext(request)
+  const { companyId, userId, branchId, roles } = await requireBranchAuthContext(request)
 
   const [customer, paymentMethods] = await Promise.all([
     prisma.cliente.findFirst({
@@ -527,6 +536,7 @@ export async function getCustomerAccountStatement(customerId: string, request: F
       select: {
         id: true,
         permitirCredito: true,
+        participaFidelizacion: true,
         limiteCredito: true,
         saldoPendiente: true,
         saldoPrepago: true,
@@ -552,6 +562,47 @@ export async function getCustomerAccountStatement(customerId: string, request: F
   if (!customer) {
     throw createHttpError(404, 'El cliente no fue encontrado.')
   }
+
+  const isCompanyAdmin = roles.some((role) =>
+    ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role),
+  )
+  let loyaltyBranchIds: string[] = []
+  if (isCompanyAdmin) {
+    const branches = await prisma.sucursal.findMany({
+      where: { empresaId: companyId, deletedAt: null },
+      select: { id: true },
+    })
+    loyaltyBranchIds = branches.map((branch) => branch.id)
+  } else if (roles.some((role) => ['SUPERVISOR', 'SUPERVISOR_BOTICA', 'SUPERVISOR_ST'].includes(role))) {
+    const assignments = await prisma.usuarioSucursal.findMany({
+      where: {
+        usuarioId: userId,
+        deletedAt: null,
+        activo: true,
+        sucursal: { empresaId: companyId, deletedAt: null },
+      },
+      select: { sucursalId: true },
+    })
+    loyaltyBranchIds = assignments.map((assignment) => assignment.sucursalId)
+  } else if (branchId) {
+    loyaltyBranchIds = [branchId]
+  }
+
+  const loyaltySettings = await getLoyaltySettings(companyId)
+  const loyaltyBalance = loyaltyBranchIds.length
+    ? await prisma.puntosFidelidadMovimiento.aggregate({
+        where: { empresaId: companyId, clienteId: customerId, sucursalId: { in: loyaltyBranchIds } },
+        _sum: { puntos: true },
+      })
+    : null
+  const loyaltyMovements = loyaltyBranchIds.length
+    ? await prisma.puntosFidelidadMovimiento.findMany({
+        where: { empresaId: companyId, clienteId: customerId, sucursalId: { in: loyaltyBranchIds } },
+        include: { sucursal: { select: { nombre: true } } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 100,
+      })
+    : []
 
   const creditLimit = toMoney(customer.limiteCredito)
   const outstandingAmount = toMoney(customer.saldoPendiente)
@@ -703,6 +754,22 @@ export async function getCustomerAccountStatement(customerId: string, request: F
       availableCredit,
       prepaidBalance: toMoney(customer.saldoPrepago),
     },
+    loyalty: {
+      enrolled: customer.participaFidelizacion,
+      enabled: loyaltySettings.enabled,
+      pointsPerSole: loyaltySettings.pointsPerSole,
+      redemptionPointsPerSole: loyaltySettings.redemptionPointsPerSole,
+      balance: loyaltyBalance?._sum.puntos ?? 0,
+      movements: loyaltyMovements.map((movement) => ({
+        id: movement.id,
+        createdAt: movement.createdAt.toISOString(),
+        type: movement.tipo,
+        points: movement.puntos,
+        branchId: movement.sucursalId,
+        branchName: movement.sucursal.nombre,
+        reference: movement.referencia,
+      })),
+    },
     totals,
     options: {
       paymentMethods: paymentMethods.map((method) => {
@@ -834,6 +901,126 @@ export async function rechargeCustomerWallet(
   }, { maxWait: 10_000, timeout: 20_000 })
 }
 
+export async function redeemCustomerLoyaltyPoints(
+  customerId: string,
+  pointsInput: number,
+  request: FastifyRequest,
+) {
+  await requirePermission(request, 'clientes.manage')
+  const { userId, branchId, companyId, roles } = await requireBranchAuthContext(request)
+  const points = Number(pointsInput)
+  if (!Number.isSafeInteger(points) || points <= 0 || points > 1_000_000) {
+    throw createHttpError(400, 'Ingresa una cantidad válida de puntos para canjear.')
+  }
+
+  const isCompanyAdmin = roles.some((role) =>
+    ['ADMIN', 'ADMIN_EMPRESA', 'ADMIN_BOTICA', 'ADMIN_SERVICIO_TECNICO'].includes(role),
+  )
+  let allowedBranchIds: string[]
+  if (isCompanyAdmin) {
+    const branches = await prisma.sucursal.findMany({
+      where: { empresaId: companyId, deletedAt: null },
+      select: { id: true },
+    })
+    allowedBranchIds = branches.map((branch) => branch.id)
+  } else if (roles.some((role) => ['SUPERVISOR', 'SUPERVISOR_BOTICA', 'SUPERVISOR_ST'].includes(role))) {
+    const assignments = await prisma.usuarioSucursal.findMany({
+      where: {
+        usuarioId: userId,
+        deletedAt: null,
+        activo: true,
+        sucursal: { empresaId: companyId, deletedAt: null },
+      },
+      select: { sucursalId: true },
+    })
+    allowedBranchIds = assignments.map((assignment) => assignment.sucursalId)
+  } else {
+    allowedBranchIds = branchId ? [branchId] : []
+  }
+  if (!branchId || !allowedBranchIds.includes(branchId)) {
+    throw createHttpError(403, 'No tienes acceso a la sucursal para registrar este canje.')
+  }
+
+  const settings = await getLoyaltySettings(companyId)
+  if (!settings.enabled) throw createHttpError(409, 'El programa de puntos está desactivado para esta empresa.')
+  const amountCents = Math.floor((points * 100) / settings.redemptionPointsPerSole)
+  if (amountCents < 1) {
+    throw createHttpError(400, `Se necesitan al menos ${settings.redemptionPointsPerSole} puntos para canjear S/ 1.00.`)
+  }
+  const amount = amountCents / 100
+  const reference = `Canje fidelización: ${points} puntos`
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const customer = await tx.cliente.findFirst({
+        where: { id: customerId, empresaId: companyId, deletedAt: null, activo: true },
+        select: { id: true, participaFidelizacion: true, saldoPrepago: true },
+      })
+      if (!customer) throw createHttpError(404, 'El cliente no fue encontrado en esta empresa.')
+      if (!customer.participaFidelizacion) throw createHttpError(409, 'El cliente no está inscrito en el programa de puntos.')
+
+      const branchBalances = await tx.puntosFidelidadMovimiento.groupBy({
+        by: ['sucursalId'],
+        where: { empresaId: companyId, clienteId: customerId, sucursalId: { in: allowedBranchIds } },
+        _sum: { puntos: true },
+      })
+      const availableByBranch = branchBalances
+        .map((entry) => ({ branchId: entry.sucursalId, points: Math.max(0, entry._sum.puntos ?? 0) }))
+        .filter((entry) => entry.points > 0)
+        .sort((a, b) => a.branchId.localeCompare(b.branchId))
+      const availablePoints = availableByBranch.reduce((sum, entry) => sum + entry.points, 0)
+      if (availablePoints < points) {
+        throw createHttpError(409, `El cliente solo tiene ${availablePoints.toLocaleString('es-PE')} puntos disponibles en tus sucursales autorizadas.`)
+      }
+
+      let remaining = points
+      for (const balance of availableByBranch) {
+        if (!remaining) break
+        const pointsToRedeem = Math.min(remaining, balance.points)
+        await tx.puntosFidelidadMovimiento.create({
+          data: {
+            empresaId: companyId,
+            sucursalId: balance.branchId,
+            clienteId: customerId,
+            usuarioId: userId,
+            tipo: TipoMovimientoPuntosFidelidad.CANJE,
+            puntos: -pointsToRedeem,
+            referencia: reference,
+          },
+        })
+        remaining -= pointsToRedeem
+      }
+
+      const updatedCustomer = await tx.cliente.update({
+        where: { id: customerId },
+        data: { saldoPrepago: { increment: toDecimal(amount, 2) }, updatedById: userId },
+        select: { saldoPrepago: true },
+      })
+      const newBalance = decimalToNumber(updatedCustomer.saldoPrepago)
+      await tx.saldoPrepagoMovimiento.create({
+        data: {
+          clienteId: customerId,
+          empresaId: companyId,
+          sucursalId: branchId,
+          usuarioId: userId,
+          tipo: TipoMovimientoSaldoPrepago.AJUSTE,
+          monto: toDecimal(amount, 2),
+          saldoDespues: toDecimal(newBalance, 2),
+          referencia: reference,
+          observaciones: `Conversión de ${points} puntos de fidelización a saldo a favor.`,
+        },
+      })
+
+      return { customerId, pointsRedeemed: points, amount, newBalance }
+    }, { maxWait: 10_000, timeout: 20_000, isolationLevel: Prisma.TransactionIsolationLevel.Serializable })
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      throw createHttpError(409, 'El saldo de puntos cambió durante el canje. Actualiza el estado de cuenta e inténtalo otra vez.')
+    }
+    throw error
+  }
+}
+
 export async function registerCustomerPayment(
   customerId: string,
   payload: RegisterCustomerPaymentPayload,
@@ -899,6 +1086,8 @@ export async function registerCustomerPayment(
       id: true,
       serie: true,
       numero: true,
+      sucursalId: true,
+      total: true,
       saldoPendiente: true,
       estado: true,
     },
@@ -1023,6 +1212,17 @@ export async function registerCustomerPayment(
             updatedById: userId,
           },
         })
+
+        if (newSaleOutstanding <= 0.0001) {
+          await awardLoyaltyPoints(tx, {
+            empresaId: companyId,
+            sucursalId: sale.sucursalId,
+            clienteId: customer.id,
+            ventaId: sale.id,
+            usuarioId: userId,
+            total: decimalToNumber(sale.total),
+          })
+        }
 
         createdVentaPagos.push({
           id: ventaPago.id,

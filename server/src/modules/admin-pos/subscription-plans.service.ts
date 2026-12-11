@@ -23,6 +23,33 @@ const planSelect = {
   _count: { select: { empresas: true } },
 } satisfies Prisma.PlanSuscripcionSelect
 
+/** Public commercial view. Never expose internal IDs, assignment counts, or audit metadata. */
+export async function listPublishedSubscriptionPlans() {
+  const plans = await prisma.planSuscripcion.findMany({
+    where: { activo: true },
+    orderBy: [{ precioMensual: 'asc' }, { nombre: 'asc' }],
+    select: {
+      nombre: true,
+      descripcion: true,
+      precioMensual: true,
+      maxSucursales: true,
+      maxUsuarios: true,
+      maxCajas: true,
+      precioSucursalAdicional: true,
+    },
+  })
+
+  return plans.map((plan) => ({
+    nombre: plan.nombre,
+    descripcion: plan.descripcion,
+    precioMensual: Number(plan.precioMensual),
+    maxSucursales: plan.maxSucursales,
+    maxUsuarios: plan.maxUsuarios,
+    maxCajas: plan.maxCajas,
+    precioSucursalAdicional: Number(plan.precioSucursalAdicional),
+  }))
+}
+
 function toPlan(plan: Prisma.PlanSuscripcionGetPayload<{ select: typeof planSelect }>) {
   return {
     id: plan.id, codigo: plan.codigo, nombre: plan.nombre, descripcion: plan.descripcion,
