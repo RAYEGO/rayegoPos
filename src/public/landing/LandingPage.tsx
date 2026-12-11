@@ -116,7 +116,7 @@ export function LandingPage() {
   const displayPlans = [...(plans ?? [])].sort((a, b) => a.precioMensual - b.precioMensual)
 
   return (
-    <div className="space-y-14 sm:space-y-16 lg:space-y-20">
+    <>
       {supportWhatsApp ? (
         <a
           href={`https://wa.me/${supportWhatsApp}?text=${encodeURIComponent('Hola, quisiera información sobre Rayego POS.')}`}
@@ -129,6 +129,7 @@ export function LandingPage() {
           Contactar por WhatsApp
         </a>
       ) : null}
+      <div className="space-y-14 sm:space-y-16 lg:space-y-20">
       <section className="relative isolate overflow-hidden rounded-3xl border border-primary/15 bg-gradient-to-br from-card via-card to-emerald-500/[0.07] shadow-softSm">
         <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
           <div className="absolute -left-28 -top-32 h-96 w-96 rounded-full bg-primary/[0.10] blur-3xl" />
@@ -433,6 +434,7 @@ export function LandingPage() {
           </div>
         </Reveal>
       </section>
-    </div>
+      </div>
+    </>
   )
 }
